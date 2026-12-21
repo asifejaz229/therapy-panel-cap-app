@@ -58,3 +58,7 @@ pre{background:#F4F5F7;padding:8px 10px;border-radius:4px;white-space:pre-wrap;f
 
 .kpis5{grid-template-columns:repeat(5,minmax(0,1fr))}@media(max-width:1100px){.kpis5{grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}}
 .pct .ok{color:#00875A}.pct .err{color:#DE350B}
+
+.cfgline{font-size:12px;color:var(--sub);margin:2px 0 10px}
+.lc{width:100%;height:auto;display:block}.lc text{font-size:11px;font-family:"Segoe UI",system-ui,sans-serif}
+.sw.ln{height:3px;border:none;border-radius:2px;width:18px;vertical-align:middle}
