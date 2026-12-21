@@ -32,20 +32,6 @@ function legend(withRules = true) {
   <span><i class="sw" style="background:#00A3BF"></i>Booking the forecast offers a new patient (1 booking = 1 h)</span>` : ""}</div>`;
 }
 
-function weeklyChart(rows, { h = 220, keys, colors, labels, line }) {
-  // rows: [{w, values...}] stacked bars
-  const W = Math.max(600, rows.length * 22), pad = 40, max = Math.max(1, ...rows.map(r => keys.reduce((a, k) => a + (r[k] || 0), 0)), ...(line ? rows.map(r => r[line] || 0) : [0]));
-  const bw = (W - pad - 10) / rows.length, y = v => h - 24 - (h - 40) * v / max;
-  let s = `<svg viewBox="0 0 ${W} ${h}" width="100%" height="${h}" preserveAspectRatio="none">`;
-  for (let t = 0; t <= 4; t++) { const v = max * t / 4; s += `<line x1="${pad}" x2="${W}" y1="${y(v)}" y2="${y(v)}" stroke="#EBECF0"/><text x="${pad - 4}" y="${y(v) + 4}" font-size="10" text-anchor="end" fill="#5E6C84">${n0(v)}</text>`; }
-  rows.forEach((r, i) => {
-    let base = 0; const x = pad + i * bw + 1;
-    keys.forEach((k, j) => { const v = r[k] || 0; if (v > 0) s += `<rect x="${x}" width="${Math.max(1, bw - 3)}" y="${y(base + v)}" height="${y(base) - y(base + v)}" fill="${colors[j]}"><title>${fd(r.w)}: ${labels[j]} ${n0(v)}</title></rect>`; base += v; });
-    if (i % Math.ceil(rows.length / 14) === 0) s += `<text x="${x}" y="${h - 8}" font-size="10" fill="#5E6C84">${fd(r.w)}</text>`;
-  });
-  if (line) s += `<polyline fill="none" stroke="#172B4D" stroke-width="1.5" points="${rows.map((r, i) => `${pad + i * bw + bw / 2},${y(r[line] || 0)}`).join(" ")}"/>`;
-  return s + `</svg><div class="legend">${labels.map((l, j) => `<span><i class="sw" style="background:${colors[j]};border-color:${colors[j]}"></i>${l}</span>`).join("")}</div>`;
-}
 
 // ---------- KPI strip: two rows of five. Row 1 = capacity to blocked hours; row 2 = what the forecast would recover (overview = all providers, provider page = one provider) ----------
 function kpiStrip(s, scope, o = {}) {
@@ -69,32 +55,85 @@ function kpiStrip(s, scope, o = {}) {
   </div>`;
 }
 
-// ---------- Line charts: real vs predicted free hours, error, over-opened ----------
-// series: [{ name, color, values (null = gap), dash }]; ref = { value, label } draws a dashed reference line; zero draws a zero line.
-function lineChart({ x, series, h = 250, yFmt = n0, zero = false, min0 = false, ref = null, xLabels = 10 }) {
-  const vals = series.flatMap(s => s.values).filter(v => v != null && isFinite(v));
-  if (!vals.length) return '<p class="sub small">Not enough weeks with a forecast.</p>';
-  const Wd = 920, pl = 56, pr = 16, pt = 12, pb = 30, w = Wd - pl - pr, ht = h - pt - pb;
-  let lo = Math.min(...vals, ref ? ref.value : Infinity, zero ? 0 : Infinity), hi = Math.max(...vals, ref ? ref.value : -Infinity, zero ? 0 : -Infinity);
-  if (min0) lo = Math.min(0, lo);
-  const span = (hi - lo) || 1; hi += span * 0.08; if (!min0) lo -= span * 0.08;
-  const sx = i => pl + (x.length === 1 ? w / 2 : w * i / (x.length - 1)), sy = v => pt + ht * (1 - (v - lo) / (hi - lo));
-  let s = `<svg class="lc" viewBox="0 0 ${Wd} ${h}" role="img">`;
-  for (let t = 0; t <= 4; t++) { const v = lo + (hi - lo) * t / 4; s += `<line x1="${pl}" x2="${Wd - pr}" y1="${sy(v)}" y2="${sy(v)}" stroke="#EBECF0"/><text x="${pl - 6}" y="${sy(v) + 4}" text-anchor="end" fill="#5E6C84">${yFmt(v)}</text>`; }
-  if (zero) s += `<line x1="${pl}" x2="${Wd - pr}" y1="${sy(0)}" y2="${sy(0)}" stroke="#97A0AF" stroke-width="1.5"/>`;
-  if (ref) s += `<line x1="${pl}" x2="${Wd - pr}" y1="${sy(ref.value)}" y2="${sy(ref.value)}" stroke="#DE350B" stroke-dasharray="6 4"/><text x="${Wd - pr}" y="${sy(ref.value) - 4}" text-anchor="end" fill="#DE350B">${ref.label}</text>`;
-  const every = Math.max(1, Math.ceil(x.length / xLabels));
-  x.forEach((l, i) => { if (i % every === 0) s += `<text x="${sx(i)}" y="${h - 9}" text-anchor="middle" fill="#5E6C84">${l}</text>`; });
-  series.forEach(se => {
+// ---------- Interactive charts (drawn at the container's real width, so text never scales) ----------
+// spec: { x: labels, xPrefix, series: [{ name, color, values (null = gap), kind: "line" | "bar", dash }], h, yFmt, zero, min0, ref: { value, label } }
+// Bars stack. Hover shows a crosshair and a tooltip; legend pills hide or show a series; "Show table" lists the values.
+const CHARTS = [];
+function chart(spec) {
+  CHARTS.push({ h: 260, yFmt: n0, hidden: new Set(), table: false, ...spec });
+  return `<div class="lc2" data-i="${CHARTS.length - 1}"></div>`;
+}
+function lineChart(spec) { return chart(spec); }
+function weeklyChart(rows, { h = 240, keys, colors, labels, line, lineLabel }) {
+  const series = keys.map((k, j) => ({ name: labels[j], color: colors[j], kind: "bar", values: rows.map(r => r[k] || 0) }));
+  if (line) series.push({ name: lineLabel || "Line", color: "#172B4D", kind: "line", values: rows.map(r => r[line] || 0) });
+  return chart({ x: rows.map(r => fd(r.w)), xPrefix: "Week of ", series, h, min0: true });
+}
+function niceStep(range, n) {
+  const raw = range / n, mag = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / mag;
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * mag;
+}
+function drawChart(el) {
+  const sp = CHARTS[+el.dataset.i]; if (!sp) return;
+  const fmt = (s, v) => v == null || !isFinite(v) ? "–" : (s.fmt || sp.yFmt)(v);
+  const sw = s => s.kind === "bar" ? `background:${s.color}` : s.dash ? `background:repeating-linear-gradient(90deg,${s.color} 0 5px,transparent 5px 8px)` : `background:${s.color}`;
+  const pills = sp.series.map((s, j) => `<button type="button" data-j="${j}" class="${sp.hidden.has(s.name) ? "off" : ""}"><i class="${s.kind === "bar" ? "bar" : ""}" style="${sw(s)}"></i>${s.name}</button>`).join("");
+  const tbl = `<table><tr><th class="l">${sp.xPrefix ? "Week" : "Month"}</th>${sp.series.map(s => `<th>${s.name}</th>`).join("")}</tr>${sp.x.map((l, i) => `<tr><td class="l">${l}</td>${sp.series.map(s => `<td>${fmt(s, s.values[i])}</td>`).join("")}</tr>`).join("")}</table>`;
+  el.innerHTML = `<div class="lc2-top"><div class="lc2-leg">${pills}</div><button type="button" class="tbtn">${sp.table ? "Hide table" : "Show table"}</button></div><div class="lc2-plot"></div><div class="lc2-tbl" ${sp.table ? "" : "hidden"}>${tbl}</div>`;
+  el.querySelectorAll(".lc2-leg button").forEach(b => b.onclick = () => { const nm = sp.series[+b.dataset.j].name; if (sp.hidden.has(nm)) sp.hidden.delete(nm); else sp.hidden.add(nm); drawChart(el); });
+  el.querySelector(".tbtn").onclick = () => { sp.table = !sp.table; drawChart(el); };
+
+  const plot = el.querySelector(".lc2-plot");
+  const W = Math.max(300, Math.floor(plot.clientWidth) || 600), H = sp.h, pl = 56, pr = 14, pt = 10, pb = 28, w = W - pl - pr, ht = H - pt - pb;
+  const vis = sp.series.filter(s => !sp.hidden.has(s.name)), bars = vis.filter(s => s.kind === "bar"), lines = vis.filter(s => s.kind !== "bar");
+  const n = sp.x.length, stack = i => bars.reduce((a, s) => a + (s.values[i] || 0), 0);
+  const vals = [...lines.flatMap(s => s.values), ...(bars.length ? sp.x.map((_, i) => stack(i)) : [])].filter(v => v != null && isFinite(v));
+  if (!vals.length) { plot.innerHTML = `<p class="sub small" style="padding:24px 0">Nothing to show: every series is hidden or has no data.</p>`; return; }
+  let lo = Math.min(...vals, sp.ref ? sp.ref.value : Infinity, sp.zero ? 0 : Infinity, bars.length ? 0 : Infinity), hi = Math.max(...vals, sp.ref ? sp.ref.value : -Infinity, sp.zero ? 0 : -Infinity);
+  if (sp.min0) lo = Math.min(0, lo);
+  if (lo === hi) hi = lo + 1;
+  const step = niceStep(hi - lo, 4); lo = Math.floor(lo / step + 1e-9) * step; hi = Math.ceil(hi / step - 1e-9) * step;
+  const sy = v => pt + ht * (1 - (v - lo) / (hi - lo));
+  const sx = i => pl + w * (i + 0.5) / n;   // half-step inset at both ends keeps edge labels and markers inside the plot
+  let s = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img">`;
+  for (let v = lo; v <= hi + step / 2; v += step) s += `<line x1="${pl}" x2="${W - pr}" y1="${sy(v).toFixed(1)}" y2="${sy(v).toFixed(1)}" stroke="#EBECF0"/><text x="${pl - 8}" y="${(sy(v) + 4).toFixed(1)}" text-anchor="end" class="ax">${(sp.tickFmt || sp.yFmt)(v)}</text>`;
+  if (sp.zero) s += `<line x1="${pl}" x2="${W - pr}" y1="${sy(0).toFixed(1)}" y2="${sy(0).toFixed(1)}" stroke="#97A0AF" stroke-width="1.5"/>`;
+  if (sp.ref) s += `<line x1="${pl}" x2="${W - pr}" y1="${sy(sp.ref.value).toFixed(1)}" y2="${sy(sp.ref.value).toFixed(1)}" stroke="#DE350B" stroke-dasharray="6 4"/><text x="${W - pr}" y="${(sy(sp.ref.value) - 5).toFixed(1)}" text-anchor="end" class="ax" fill="#DE350B">${sp.ref.label}</text>`;
+  const every = Math.max(1, Math.ceil(n / Math.max(2, Math.floor(w / 64))));
+  sp.x.forEach((l, i) => { if (i % every === 0) s += `<text x="${sx(i).toFixed(1)}" y="${H - 8}" text-anchor="middle" class="ax">${l}</text>`; });
+  s += `<rect class="hband" y="${pt}" height="${ht}" fill="#DEEBFF" opacity="0.7" style="display:none"/>`;
+  if (bars.length) {
+    const bw = Math.max(2, Math.min(34, w / n * 0.72));
+    for (let i = 0; i < n; i++) { let base = 0; bars.forEach(b => { const v = b.values[i] || 0; if (v > 0) { s += `<rect x="${(sx(i) - bw / 2).toFixed(1)}" y="${sy(base + v).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(0.5, sy(base) - sy(base + v)).toFixed(1)}" fill="${b.color}" rx="1.5"/>`; } base += v; }); }
+  }
+  lines.forEach(se => {
     let d = "", pen = false;
     se.values.forEach((v, i) => { if (v == null || !isFinite(v)) { pen = false; return; } d += `${pen ? "L" : "M"}${sx(i).toFixed(1)} ${sy(v).toFixed(1)} `; pen = true; });
-    s += `<path d="${d}" fill="none" stroke="${se.color}" stroke-width="2" ${se.dash ? 'stroke-dasharray="5 4"' : ""} stroke-linejoin="round"/>`;
-    se.values.forEach((v, i) => { if (v != null && isFinite(v)) s += `<circle cx="${sx(i).toFixed(1)}" cy="${sy(v).toFixed(1)}" r="${x.length > 40 ? 2 : 3}" fill="${se.color}"><title>${x[i]}: ${se.name} ${yFmt(v)}</title></circle>`; });
+    s += `<path d="${d}" fill="none" stroke="${se.color}" stroke-width="2.25" ${se.dash ? 'stroke-dasharray="6 4"' : ""} stroke-linejoin="round" stroke-linecap="round"/>`;
+    se.values.forEach((v, i) => { if (v == null || !isFinite(v)) return; const lone = (i === 0 || se.values[i - 1] == null) && (i === n - 1 || se.values[i + 1] == null); if (n <= 14 || lone) s += `<circle cx="${sx(i).toFixed(1)}" cy="${sy(v).toFixed(1)}" r="3.5" fill="${se.color}" stroke="#fff" stroke-width="1.5"/>`; });
   });
-  s += "</svg>";
-  return s + `<ul class="legend">${series.map(se => `<li><i class="sw ln" style="background:${se.color}"></i>${se.name}</li>`).join("")}</ul>`;
+  s += `<line class="hline" y1="${pt}" y2="${pt + ht}" stroke="#97A0AF" stroke-dasharray="3 3" style="display:none"/>` + lines.map((se, k) => `<circle class="hdot" data-k="${k}" r="5" fill="${se.color}" stroke="#fff" stroke-width="2" style="display:none"/>`).join("") + "</svg>";
+  plot.innerHTML = s + `<div class="lc2-tip"></div>`;
+  const svg = plot.querySelector("svg"), tip = plot.querySelector(".lc2-tip"), hb = svg.querySelector(".hband"), hl = svg.querySelector(".hline"), dots = svg.querySelectorAll(".hdot");
+  const hide = () => { tip.style.display = "none"; hb.style.display = "none"; hl.style.display = "none"; dots.forEach(d => d.style.display = "none"); };
+  plot.onmouseleave = hide;
+  plot.onmousemove = e => {
+    const r = svg.getBoundingClientRect(), mx = e.clientX - r.left;
+    if (mx < pl - 4 || mx > W - pr + 4) { hide(); return; }
+    const i = Math.max(0, Math.min(n - 1, Math.floor((mx - pl) / w * n)));
+    const x = sx(i);
+    if (bars.length) { const cw = w / n; hb.setAttribute("x", (x - cw / 2).toFixed(1)); hb.setAttribute("width", cw.toFixed(1)); hb.style.display = ""; }
+    hl.setAttribute("x1", x.toFixed(1)); hl.setAttribute("x2", x.toFixed(1)); hl.style.display = "";
+    lines.forEach((se, k) => { const v = se.values[i], d = dots[k]; if (v == null || !isFinite(v)) d.style.display = "none"; else { d.setAttribute("cx", x.toFixed(1)); d.setAttribute("cy", sy(v).toFixed(1)); d.style.display = ""; } });
+    const rows = vis.map(se => `<div class="r"><span><i style="background:${se.color}"></i>${se.name}</span><b>${fmt(se, se.values[i])}</b></div>`).join("");
+    tip.innerHTML = `<div class="th">${(sp.xPrefix || "") + sp.x[i]}</div>${rows}${bars.length > 1 ? `<div class="r tot"><span>Total</span><b>${(sp.yFmt)(stack(i))}</b></div>` : ""}`;
+    tip.style.display = "block";
+    const tw = tip.offsetWidth; let tx = x + 14; if (tx + tw > W) tx = x - tw - 14; tip.style.left = Math.max(0, tx) + "px"; tip.style.top = pt + 6 + "px";
+  };
 }
+function drawCharts() { document.querySelectorAll(".lc2").forEach(drawChart); }
 const monthLabel = m => new Date(m + "-15T12:00:00Z").toLocaleDateString("en-US", { month: "short", year: "numeric", timeZone: "UTC" });
+
 
 // All providers, replay window: only provider-weeks where the forecast made a prediction (holiday, short and new-calendar weeks are skipped by the guardrails).
 function accuracy() {
@@ -114,7 +153,7 @@ function accuracy() {
    Over the replay window the forecast ran <b>${Math.abs(drift).toFixed(1)}%</b> of template hours ${drift >= 0 ? "above" : "below"} the real free hours, and missed by <b>${(T.ae / Math.max(1, T.n)).toFixed(2)} h</b> per provider-week on average.</p>
   <div class="card"><h3>Free hours each week, all providers: real vs predicted</h3>
    <p class="small sub">Real free hours are the hours left unbooked at week end. The forecast is made on Monday from the previous ${R.cfg.hist} weeks. The lower lines show what the rule then offers: bookings after the safety margin, against the whole hours that really stayed free.</p>
-   ${lineChart({ x: lab, min0: true, series: [
+   ${lineChart({ x: lab, xPrefix: "Week of ", min0: true, h: 300, series: [
      { name: "Real free hours", color: "#172B4D", values: nz(r => r.act) },
      { name: "Predicted free hours", color: "#00A3BF", values: nz(r => r.fc), dash: true },
      { name: "Whole hours that really stayed free", color: "#36B37E", values: nz(r => r.whole) },
@@ -144,13 +183,13 @@ function providerCharts(p, q, from) {
    ${valid.length ? `On average the forecast was ${mean >= 0 ? "+" : ""}${mean.toFixed(1)} h from the real free hours and missed by ${mae.toFixed(1)} h a week.` : ""}</p>
   <div class="cols">
    <div class="card"><h3>Free hours each week: real vs predicted</h3>
-    ${lineChart({ x: lab, min0: true, series: [
+    ${lineChart({ x: lab, xPrefix: "Week of ", min0: true, series: [
       { name: "Real free hours", color: "#172B4D", values: ix.map(i => p.free[i]) },
       { name: "Predicted free hours", color: "#00A3BF", values: g(i => q.fc[i]), dash: true },
       { name: "Whole hours that really stayed free", color: "#36B37E", values: ix.map(i => p.fw[i]) },
       { name: "Bookings offered (after margin)", color: "#FF991F", values: g(i => q.open[i]) }] })}</div>
    <div class="card"><h3>Error each week</h3><p class="small sub">Predicted minus real free hours (above zero = predicted more than stayed free), and offered bookings that were not really free.</p>
-    ${lineChart({ x: lab, zero: true, yFmt: v => v.toFixed(0) + " h", series: [
+    ${lineChart({ x: lab, xPrefix: "Week of ", zero: true, yFmt: v => v.toFixed(0) + " h", series: [
       { name: "Predicted − real free hours", color: "#6554C0", values: err },
       { name: "Over-opened bookings", color: "#DE350B", values: g(i => q.over[i]) }] })}</div>
   </div>`;
@@ -407,8 +446,8 @@ function provider(id) {
    <tr><td class="l"><b>Forecast free therapy hours</b></td><td>${fcW} of ${s.capWeeks}</td><td>${n0(s.opened)}</td><td><b>${n0(s.trueC)}</b></td><td class="l">forecast free hours − margin; safe ${s.evalW ? (100 * s.safeW / s.evalW).toFixed(0) : "–"}% of weeks</td></tr></table>
    <p class="small sub">"Hours offered" for the two head counts is every whole free hour in weeks they leave open. The forecast offers fewer hours but in every week, so panel patients keep a margin.</p></div>
    <div class="card"><h3>Week by week since the panel started</h3>
-   ${weeklyChart(rows, { keys: ["openFree", "blocked"], colors: ["#B3D4FF", "#FFBDAD"], labels: ["Free hours, calendar open today", "Free hours blocked by head count"], line: "fc", h: 200 })}
-   <p class="small sub">Dark line: bookings the forecast offers each week.</p></div></div>
+   ${weeklyChart(rows, { keys: ["openFree", "blocked"], colors: ["#B3D4FF", "#FFBDAD"], labels: ["Free hours, calendar open today", "Free hours blocked by head count"], line: "fc", lineLabel: "Bookings the forecast offers", h: 220 })}
+   <p class="small sub">Dark line: bookings the forecast offers each week. Hover a week for the numbers.</p></div></div>
   ${providerCharts(p, q, from)}
   ${clinicTable}
   <h2>Out-of-schedule visits</h2>
@@ -690,6 +729,7 @@ guardrails: no offer with under ${c.minHist} weeks of history, in short weeks (t
 
 // ---------- routing ----------
 function render() {
+  CHARTS.length = 0;
   const h = location.hash || "#/overview", [, page, arg] = h.split("/");
   document.querySelectorAll("nav a").forEach(a => a.classList.toggle("on", a.getAttribute("href") === `#/${page}` || (page === "provider" && a.getAttribute("href") === "#/providers")));
   const el = $("#app");
@@ -701,6 +741,8 @@ function render() {
   else if (page === "sessions") el.innerHTML = sessions();
   else if (page === "definitions") el.innerHTML = definitions();
   else el.innerHTML = overview();
+  drawCharts();
 }
+let rzT; window.addEventListener("resize", () => { clearTimeout(rzT); rzT = setTimeout(drawCharts, 150); });
 window.addEventListener("hashchange", () => { render(); if (!location.hash.startsWith("#/config")) scrollTo(0, 0); });
 fetch("data.json").then(r => r.json()).then(d => { D = d; AGREED = loadAgreed(); R = ENGINE.run(D, AGREED); render(); });
