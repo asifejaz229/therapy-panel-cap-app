@@ -649,33 +649,7 @@ dollars              = completed visits × $${c.dollars}</pre>
     <li><b>The monthly row looks best but is flattered.</b> A month total lets an over-offer in week 1 be cancelled on paper by free time in week 3. A new patient cannot use hours that appear later, so the real risk is higher than 4.9%. A monthly number also cannot react to leave, a holiday week or a surge of panel bookings in the middle of the month, and a single number cannot say <i>which</i> week is open.</li>
     <li><b>Nightly.</b> The same formula can be re-run every night with the newest bookings, and the live cap of step 6 already uses today's calendar. It sees newer data than a Monday-only run, so it should do at least as well, but that is <i>not tested here</i>: this app holds weekly history. The nightly history table has daily rows from ${fd(D.meta.nightStart)} and will allow that test once it is long enough. The nightly job already runs in staging, so the plumbing exists.</li>
     <li><b>Why not a nightly <i>head count</i> cap?</b> It would be fresher but still blocks free hours. The problem is the head count, not how often it is refreshed.</li></ul>
-   <p class="small sub">Reproduce: <code>node backtest.js</code> in the app folder. Data through ${fdy(D.meta.dataThrough)}; forecast settings as on the Config page.</p></div>
-
-  <div class="card"><h2 style="margin-top:0">4. Why not a machine-learning model?</h2>
-   <p>We tried the obvious comparison first. Same provider-weeks, same 5% target, error = average miss of the forecast in hours (MAE):</p>
-   <table><tr><th class="l">Forecast</th><th>Average miss</th><th>Bookings offered at 5% over-opened</th></tr>
-    ${row("Flat 12-week average", "2.09 h", "6,846")}
-    ${row("Decayed average, decay 0.3", "1.95 h", "8,885")}
-    ${row("<b>Decayed average, decay 0.6 (our rule)</b>", "<b>1.87 h</b>", "<b>9,416</b>")}
-    ${row("Decayed average, decay 0.8", "1.92 h", "8,745")}</table>
-   <p>Then a small learned model, least squares on the last four weekly free shares, fitted on half of the provider-weeks and scored on the other half:</p>
-   <table><tr><th class="l">Held-out half</th><th>Average miss</th><th>Bookings offered at 5% over-opened</th></tr>
-    ${row("Decayed average (our rule)", "1.85 h", "4,775")}
-    ${row("Learned model (last 4 weeks)", "2.01 h", "4,318")}</table>
-   <ul>
-    <li><b>The learned model did not beat the simple rule.</b> Free share is very persistent, so a decayed average is already close to what a model can learn from these few inputs. About 3,700 provider-weeks is little data for a flexible model.</li>
-    <li><b>The hard part is the margin, not the average.</b> Safety is a question about the bad weeks (a tail), and a more accurate average does not provide it. Step 7 calibrates the margin directly against the over-opened target; an ML model would need that same calibration on top.</li>
-    <li><b>Explainability.</b> Galaxy and the clinic teams need to say why a calendar opened. "Usually 22% of this calendar ends free, we keep 2.1 h back" can be explained; a model score cannot, and every setting here has a hint on the Config page.</li>
-    <li><b>When to revisit.</b> A gradient-boosted model with more inputs (leave notices, holidays, new-patient inflow, season) may do better once there is a year of nightly snapshots. It would be a <i>challenger</i>: it replaces the rule only if it offers more bookings at the same over-opened rate on held-out weeks, as in the tables above.</li></ul></div>
-
-  <div class="card"><h2 style="margin-top:0">5. Why not linear optimisation?</h2>
-   <ul>
-    <li><b>What it is good at</b>: choosing amounts under constraints that tie decisions together. Here each calendar-week is one decision, "how many bookings to offer", with one safety limit, so the problem splits into independent pieces. The best answer for each piece is to offer up to a safe level of its free hours. That is what steps 4 to 6 do, so an optimiser would return the same numbers.</li>
-    <li><b>Where it would help</b>:
-     <ul><li><b>Matching new patients to calendars.</b> Which provider gets which new patient, by state, clinic, visit type and payer, with each calendar's offer as the limit. That is an assignment problem.</li>
-      <li><b>Different margins per provider.</b> We use one c for all providers so that over-opened stays under the target across the organisation. The optimum gives predictable calendars a smaller margin and erratic ones a larger margin for the same total risk. This is the most promising improvement, and it is an optimisation: minimise the margin hours kept back subject to the organisation-wide over-opened target. We have not tested its gain.</li>
-      <li><b>Shared limits</b> such as clinic room capacity or even panel growth across a team.</li></ul></li>
-    <li><b>Order of work</b>: ship the weekly rule with the nightly refresh, run the pilot, then test provider-specific margins and a model challenger on the pilot's results.</li></ul></div>`;
+   <p class="small sub">Reproduce: <code>node backtest.js</code> in the app folder. Data through ${fdy(D.meta.dataThrough)}; forecast settings as on the Config page.</p></div>`;
 }
 
 // ---------- Definitions ----------
