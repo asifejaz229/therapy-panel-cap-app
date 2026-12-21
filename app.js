@@ -483,6 +483,110 @@ function sessions() {
    <p class="small sub">Today overbooked hours are ${pc(ob, tp)} of panel-on template time. Overbooking raises completed visits but ${pc(sc[1].both, 1)} of doubled hours would have two patients arrive; that is a clinical and scheduling decision, not part of the forecast rule.</p></div>`;
 }
 
+// ---------- How it works: the formula from first principles ----------
+function method() {
+  const c = R.cfg, cNow = R.cw[R.NW], W = D.meta.weeks;
+  // worked example: the latest non-holiday replay week, the provider with the most offered hours at a calendar the head count had closed
+  let ex = null;
+  for (let i = R.NW - 1; i >= R.start && !ex; i--) {
+    if (D.meta.holidays[W[i]]) continue;
+    D.providers.forEach((p, pi) => { const q = R.P[pi]; if (q.fc[i] == null || !q.closed[i] || q.open[i] <= 0 || q.share[i] > 0.4 || p.tpl[i] < 25) return; if (!ex || q.open[i] > ex.q.open[ex.i]) ex = { p, pi, q, i }; });
+  }
+  const holNext = D.meta.holidays[D.meta.nextWeek];
+  let example = '<p class="sub">No closed calendar had an offer in a recent normal week.</p>';
+  if (ex) {
+    const { p, q, i } = ex, fw = p.fw[i], safe = q.open[i] <= fw;
+    example = `<div class="box info"><b>Worked example: provider ${p.id}, week of ${fd(W[i])}</b> (the latest non-holiday week; the head count had this calendar closed; a typical calendar with up to 40% of its hours usually ending free)
+     <table class="eg"><tr><td class="l">Capacity: template hours that week</td><td>${n1(p.tpl[i])} h</td></tr>
+     <tr><td class="l">Share of capacity that usually ends the week free (decayed average of the previous ${c.hist} weeks)</td><td>${(100 * q.share[i]).toFixed(1)}%</td></tr>
+     <tr><td class="l">Expected free hours = ${n1(p.tpl[i])} × ${c.tf} × ${q.share[i].toFixed(3)}</td><td>${n1(q.fc[i])} h</td></tr>
+     <tr><td class="l">Safety margin = ${R.cw[i]} × √(${n1(q.fc[i])} + 1)</td><td>${n1(q.margin[i])} h</td></tr>
+     <tr><td class="l"><b>Bookings offered to new patients</b> = floor(${n1(q.fc[i])} − ${n1(q.margin[i])})</td><td><b>${q.open[i]}</b></td></tr>
+     <tr><td class="l">Whole hours that really stayed free by week end</td><td>${n0(fw)} h</td></tr>
+     <tr><td class="l">Result</td><td>${safe ? '<span class="tag g">SAFE</span>' : '<span class="tag w">OVER BY ' + (q.open[i] - fw) + '</span>'}</td></tr></table>
+     <p class="small sub">The head count blocked all ${n0(fw)} free hours. The rule would have offered ${q.open[i]} of them and held ${n1(Math.max(0, q.fc[i] - q.open[i]))} back as cushion for panel patients. On the live calendar the offer is also capped at the whole free hours on it that day (step 6).${holNext ? " Next week (" + fd(D.meta.nextWeek) + ") is a " + holNext + " week, so the holiday guardrail offers nothing to anyone." : ""}</p></div>`;
+  }
+  const row = (...cells) => "<tr>" + cells.map((x, i) => i === 0 ? `<td class="l">${x}</td>` : `<td>${x}</td>`).join("") + "</tr>";
+  return `<h1>How it works: from the idea to the formula</h1>
+  <p class="sub">Every number on the other pages comes from the few steps below. The settings are on the Config page; this page shows them at their agreed values.</p>
+
+  <div class="card"><h2 style="margin-top:0">1. The idea</h2>
+   <ol>
+    <li>A therapist's calendar has a fixed number of <b>template hours</b> each week. That is the capacity.</li>
+    <li><b>Panel patients come first.</b> The patients already on the panel book follow-ups through the week. Their hours must stay available.</li>
+    <li>Whatever the panel does not use stays <b>free</b>. Today's head-count cap closes the calendar to new patients once Active rows reach a threshold, even when many hours will stay free.</li>
+    <li>So: <b>predict how many hours will still be free at the end of the week, keep a safety margin for the weeks the prediction is wrong, and offer the rest to new patients.</b></li>
+   </ol></div>
+
+  <div class="card"><h2 style="margin-top:0">2. Building the formula, one step at a time</h2>
+   <table class="steps2">
+    <tr><td class="n">1</td><td><b>Capacity.</b> <code>template_t</code> = bookable template hours in week t (after leave). Hours = 20-minute slots ÷ 3.</td></tr>
+    <tr><td class="n">2</td><td><b>What share of capacity ends the week free?</b> Look at the last ${c.hist} weeks and weight recent weeks more:
+      <pre>share = Σ ${c.decay}^k × free(t−1−k)  ÷  Σ ${c.decay}^k × template(t−1−k)        k = 0 is the newest week</pre>
+      The decay ${c.decay} means each week back counts ${Math.round(100 * c.decay)}% as much as the one after it. Calendars change slowly but they do change (caseload, leave, a new schedule), so recent weeks tell us more than old ones.</td></tr>
+    <tr><td class="n">3</td><td><b>Expected free hours.</b>
+      <pre>forecast = template(t) × ${c.tf} × share</pre>
+      The factor ${c.tf} shrinks next week's template a little, because some template hours are removed later (time off added after Monday).</td></tr>
+    <tr><td class="n">4</td><td><b>Safety margin.</b> A forecast is only an average; some weeks fewer hours stay free. We keep a margin back:
+      <pre>margin = c × √(forecast + 1)</pre>
+      Free hours behave like a count: their week-to-week spread grows with the square root of their size, not in proportion. A calendar expecting 4 free hours needs a cushion of about ${(cNow * Math.sqrt(5)).toFixed(1)} h, one expecting 16 about ${(cNow * Math.sqrt(17)).toFixed(1)} h (at c = ${cNow}): a larger cushion in hours but a smaller share of the free time. The +1 keeps a small margin when the forecast is near 0.</td></tr>
+    <tr><td class="n">5</td><td><b>Offer.</b>
+      <pre>offer = floor( max(0, forecast − margin) )          1 booking = 1 hour</pre></td></tr>
+    <tr><td class="n">6</td><td><b>Live cap.</b> On the real calendar the offer is also capped at the whole free hours on it right now: <code>min(offer, whole free hours)</code>. The rule never offers an hour that is not free today.</td></tr>
+    <tr><td class="n">7</td><td><b>Choosing c.</b> c is not a guess: every week it is re-fitted on the last ${c.refit} weeks, all providers together, to the <i>smallest</i> c for which
+      <pre>over-opened  ≤  ${c.target}% of offered          over-opened = max(0, offer − whole hours that stayed free)</pre>
+      Latest c: <b>${cNow}</b>. A higher target gives more bookings and more risk; the safety dial on the Config page shows the trade-off.</td></tr>
+    <tr><td class="n">8</td><td><b>Guardrails.</b> No offer with under ${c.minHist} weeks of history, in a short week (template under ${c.shortPct}% of usual)${c.skipHol ? ", or in a holiday week" : ""}.</td></tr>
+    <tr><td class="n">9</td><td><b>From hours to dollars (estimates).</b>
+      <pre>new-patient bookings = really free recovered hours × refill rate        (${(100 * R.orgLow).toFixed(0)}–${(100 * R.orgHigh).toFixed(0)}%)
+completed visits     = bookings × ${(100 * c.kept).toFixed(0)}% (new patients' completed share of booked hours)
+dollars              = completed visits × $${c.dollars}</pre>
+      Only hours that really stayed free count as recovered; an over-opened booking adds no revenue.</td></tr>
+   </table></div>
+  ${example}
+
+  <div class="card"><h2 style="margin-top:0">3. Weekly, monthly or nightly?</h2>
+   <p><b>Short answer: forecast weekly, refresh nightly, do not use a monthly cap number.</b></p>
+   <p>We tested how much the age of the information matters, using the same 1,504 provider-weeks (7,576 whole free hours) and the same 5% over-opened target for every row:</p>
+   <table><tr><th class="l">How the number is set</th><th>Bookings offered</th><th>Share of the free hours</th><th>Over-opened</th></tr>
+    ${row("Weekly, newest data 1 week old (our rule)", "4,152", "55%", "4.9%")}
+    ${row("Weekly, newest data 2 weeks old", "3,709", "49%", "4.7%")}
+    ${row("Weekly, newest data 4 weeks old", "2,934", "39%", "5.0%")}
+    ${row("One monthly number, set once for 4 weeks", "5,161", "68%", "4.9%, measured on the month total")}</table>
+   <ul>
+    <li><b>Staleness costs hours.</b> At the same safety, every extra week of delay offers fewer bookings: 55% → 49% → 39% of the free hours. Newer information beats a longer or shorter period.</li>
+    <li><b>The monthly row looks best but is flattered.</b> A month total lets an over-offer in week 1 be cancelled on paper by free time in week 3. A new patient cannot use hours that appear later, so the real risk is higher than 4.9%. A monthly number also cannot react to leave, a holiday week or a surge of panel bookings in the middle of the month, and a single number cannot say <i>which</i> week is open.</li>
+    <li><b>Nightly.</b> The same formula can be re-run every night with the newest bookings, and the live cap of step 6 already uses today's calendar. It sees newer data than a Monday-only run, so it should do at least as well, but that is <i>not tested here</i>: this app holds weekly history. The nightly history table has daily rows from ${fd(D.meta.nightStart)} and will allow that test once it is long enough. The nightly job already runs in staging, so the plumbing exists.</li>
+    <li><b>Why not a nightly <i>head count</i> cap?</b> It would be fresher but still blocks free hours. The problem is the head count, not how often it is refreshed.</li></ul>
+   <p class="small sub">Reproduce: <code>node backtest.js</code> in the app folder. Data through ${fdy(D.meta.dataThrough)}; forecast settings as on the Config page.</p></div>
+
+  <div class="card"><h2 style="margin-top:0">4. Why not a machine-learning model?</h2>
+   <p>We tried the obvious comparison first. Same provider-weeks, same 5% target, error = average miss of the forecast in hours (MAE):</p>
+   <table><tr><th class="l">Forecast</th><th>Average miss</th><th>Bookings offered at 5% over-opened</th></tr>
+    ${row("Flat 12-week average", "2.09 h", "6,846")}
+    ${row("Decayed average, decay 0.3", "1.95 h", "8,885")}
+    ${row("<b>Decayed average, decay 0.6 (our rule)</b>", "<b>1.87 h</b>", "<b>9,416</b>")}
+    ${row("Decayed average, decay 0.8", "1.92 h", "8,745")}</table>
+   <p>Then a small learned model, least squares on the last four weekly free shares, fitted on half of the provider-weeks and scored on the other half:</p>
+   <table><tr><th class="l">Held-out half</th><th>Average miss</th><th>Bookings offered at 5% over-opened</th></tr>
+    ${row("Decayed average (our rule)", "1.85 h", "4,775")}
+    ${row("Learned model (last 4 weeks)", "2.01 h", "4,318")}</table>
+   <ul>
+    <li><b>The learned model did not beat the simple rule.</b> Free share is very persistent, so a decayed average is already close to what a model can learn from these few inputs. About 3,700 provider-weeks is little data for a flexible model.</li>
+    <li><b>The hard part is the margin, not the average.</b> Safety is a question about the bad weeks (a tail), and a more accurate average does not provide it. Step 7 calibrates the margin directly against the over-opened target; an ML model would need that same calibration on top.</li>
+    <li><b>Explainability.</b> Galaxy and the clinic teams need to say why a calendar opened. "Usually 22% of this calendar ends free, we keep 2.1 h back" can be explained; a model score cannot, and every setting here has a hint on the Config page.</li>
+    <li><b>When to revisit.</b> A gradient-boosted model with more inputs (leave notices, holidays, new-patient inflow, season) may do better once there is a year of nightly snapshots. It would be a <i>challenger</i>: it replaces the rule only if it offers more bookings at the same over-opened rate on held-out weeks, as in the tables above.</li></ul></div>
+
+  <div class="card"><h2 style="margin-top:0">5. Why not linear optimisation?</h2>
+   <ul>
+    <li><b>What it is good at</b>: choosing amounts under constraints that tie decisions together. Here each calendar-week is one decision, "how many bookings to offer", with one safety limit, so the problem splits into independent pieces. The best answer for each piece is to offer up to a safe level of its free hours. That is what steps 4 to 6 do, so an optimiser would return the same numbers.</li>
+    <li><b>Where it would help</b>:
+     <ul><li><b>Matching new patients to calendars.</b> Which provider gets which new patient, by state, clinic, visit type and payer, with each calendar's offer as the limit. That is an assignment problem.</li>
+      <li><b>Different margins per provider.</b> We use one c for all providers so that over-opened stays under the target across the organisation. The optimum gives predictable calendars a smaller margin and erratic ones a larger margin for the same total risk. This is the most promising improvement, and it is an optimisation: minimise the margin hours kept back subject to the organisation-wide over-opened target. We have not tested its gain.</li>
+      <li><b>Shared limits</b> such as clinic room capacity or even panel growth across a team.</li></ul></li>
+    <li><b>Order of work</b>: ship the weekly rule with the nightly refresh, run the pilot, then test provider-specific margins and a model challenger on the pilot's results.</li></ul></div>`;
+}
+
 // ---------- Definitions ----------
 function definitions() {
   const c = R.cfg, m = D.meta;
@@ -538,6 +642,7 @@ function render() {
   document.querySelectorAll("nav a").forEach(a => a.classList.toggle("on", a.getAttribute("href") === `#/${page}` || (page === "provider" && a.getAttribute("href") === "#/providers")));
   const el = $("#app");
   if (page === "providers") { el.innerHTML = providers(); wireProviders(); }
+  else if (page === "method") el.innerHTML = method();
   else if (page === "methods") { el.innerHTML = methods(); wireMethods(); }
   else if (page === "provider") { el.innerHTML = provider(arg); document.querySelectorAll(".steps button").forEach(b => b.onclick = () => { step = +b.dataset.s; const y = scrollY; render(); scrollTo(0, y); }); }
   else if (page === "config") { el.innerHTML = config(); wireConfig(); }

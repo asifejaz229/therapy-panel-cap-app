@@ -52,3 +52,6 @@ button.sec{background:#fff;color:var(--ink);border:1px solid var(--line);border-
 .clname{font-size:12px;font-weight:600;margin:8px 0 3px}
 svg text{font-family:"Segoe UI",system-ui,sans-serif}
 .kpis9{grid-template-columns:repeat(auto-fit,minmax(215px,1fr))}
+
+.steps2{width:100%}.steps2 td{white-space:normal;text-align:left;vertical-align:top;padding:10px 8px}.steps2 td.n{width:34px;font-weight:700;font-size:18px;color:var(--open)}
+pre{background:#F4F5F7;padding:8px 10px;border-radius:4px;white-space:pre-wrap;font-size:13px;margin:6px 0}.eg td{white-space:normal;text-align:left}.eg td:last-child{text-align:right;white-space:nowrap}
