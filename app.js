@@ -1,0 +1,549 @@
+// Pages for the Forecast free therapy hours panel-cap replay app. Hash routes: #/overview, #/providers, #/methods, #/provider/<id>, #/config, #/sessions, #/definitions
+let D, R, AGREED, sortKey = "blocked", sortDir = -1, step = 3, filt = { q: "", panelOn: true, closedNow: false, pilots: false, elig: false, co: false, nr: false, clinic: "" };
+const $ = s => document.querySelector(s);
+const n0 = x => x == null || isNaN(x) ? "–" : Math.round(x).toLocaleString("en-US");
+const n1 = x => x == null || isNaN(x) ? "–" : (Math.round(x * 10) / 10).toLocaleString("en-US");
+const pc = (a, b) => b ? `${(100 * a / b).toFixed(1)}%` : "–";
+const usd = x => x == null ? "–" : x >= 1e6 ? `$${(x / 1e6).toFixed(2)}M` : x >= 1e4 ? `$${Math.round(x / 1e3)}k` : `$${Math.round(x).toLocaleString("en-US")}`;
+const rng = (a, b, f = n0) => `${f(a)}–${f(b)}`;
+const fd = d => new Date(d + "T12:00:00Z").toLocaleDateString("en-US", { day: "numeric", month: "short", timeZone: "UTC" });
+const fdy = d => new Date(d + "T12:00:00Z").toLocaleDateString("en-US", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+const addDays = (d, k) => { const x = new Date(d + "T12:00:00Z"); x.setUTCDate(x.getUTCDate() + k); return x.toISOString().slice(0, 10); };
+const mondayOf = d => { const x = new Date(d + "T12:00:00Z"); x.setUTCDate(x.getUTCDate() - ((x.getUTCDay() + 6) % 7)); return x.toISOString().slice(0, 10); };
+const KIND = { p: "Panel patient seen (seen by this therapist before)", n: "First visit with this therapist (seen)", l: "Booked but lost: no-show or change under 24 h",
+  b: "Booked, status not closed", f: "Free template hour: nobody booked it", x: "Not bookable: time off or blocked" };
+const SW = { p: "#36B37E", n: "#4C9AFF", l: "#FF991F", b: "#8993A4", f: "#FFFFFF", x: "#C1C7D0" };
+const DAYN = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+function loadAgreed() {
+  try { return { ...ENGINE.DEFAULTS, kept: D.meta.newKept, ...JSON.parse(localStorage.getItem("ffhcfg") || localStorage.getItem("v3cfg") || "{}") }; }
+  catch { return { ...ENGINE.DEFAULTS, kept: D.meta.newKept }; }
+}
+function badge() {
+  const c = R.cfg;
+  $("#cfgBadge").innerHTML = `Agreed config: over-opened target <b>${c.target}%</b> · decay ${c.decay} · template ×${c.tf} · window from ${fd(R.D.meta.weeks[R.start])} · ` +
+    `data through ${fd(D.meta.dataThrough)}`;
+}
+
+// ---------- shared pieces ----------
+function legend(withRules = true) {
+  return `<div class="legend">${Object.entries(KIND).map(([k, l]) => `<span><i class="sw" style="background:${SW[k]};border-color:${k === "f" ? "#A5ADBA" : SW[k]}"></i>${l}</span>`).join("")}
+  ${withRules ? `<span><i class="sw" style="background:repeating-linear-gradient(45deg,#fff 0 3px,#FFBDAD 3px 6px);border-color:#DE350B"></i>Free but closed to new patients today</span>
+  <span><i class="sw" style="background:#B3F5FF;border-color:#00A3BF"></i>Free and open under a checked-out count</span>
+  <span><i class="sw" style="background:#00A3BF"></i>Booking the forecast offers a new patient (1 booking = 1 h)</span>` : ""}</div>`;
+}
+
+function weeklyChart(rows, { h = 220, keys, colors, labels, line }) {
+  // rows: [{w, values...}] stacked bars
+  const W = Math.max(600, rows.length * 22), pad = 40, max = Math.max(1, ...rows.map(r => keys.reduce((a, k) => a + (r[k] || 0), 0)), ...(line ? rows.map(r => r[line] || 0) : [0]));
+  const bw = (W - pad - 10) / rows.length, y = v => h - 24 - (h - 40) * v / max;
+  let s = `<svg viewBox="0 0 ${W} ${h}" width="100%" height="${h}" preserveAspectRatio="none">`;
+  for (let t = 0; t <= 4; t++) { const v = max * t / 4; s += `<line x1="${pad}" x2="${W}" y1="${y(v)}" y2="${y(v)}" stroke="#EBECF0"/><text x="${pad - 4}" y="${y(v) + 4}" font-size="10" text-anchor="end" fill="#5E6C84">${n0(v)}</text>`; }
+  rows.forEach((r, i) => {
+    let base = 0; const x = pad + i * bw + 1;
+    keys.forEach((k, j) => { const v = r[k] || 0; if (v > 0) s += `<rect x="${x}" width="${Math.max(1, bw - 3)}" y="${y(base + v)}" height="${y(base) - y(base + v)}" fill="${colors[j]}"><title>${fd(r.w)}: ${labels[j]} ${n0(v)}</title></rect>`; base += v; });
+    if (i % Math.ceil(rows.length / 14) === 0) s += `<text x="${x}" y="${h - 8}" font-size="10" fill="#5E6C84">${fd(r.w)}</text>`;
+  });
+  if (line) s += `<polyline fill="none" stroke="#172B4D" stroke-width="1.5" points="${rows.map((r, i) => `${pad + i * bw + bw / 2},${y(r[line] || 0)}`).join(" ")}"/>`;
+  return s + `</svg><div class="legend">${labels.map((l, j) => `<span><i class="sw" style="background:${colors[j]};border-color:${colors[j]}"></i>${l}</span>`).join("")}</div>`;
+}
+
+// ---------- KPI strip: capacity to dollars, with percentages (overview = all panel-on providers, provider page = one provider) ----------
+function kpiStrip(s, scope) {
+  const k = R.cfg.kept, d = R.cfg.dollars, rf = s.trueC ? [100 * s.refLo / s.trueC, 100 * s.refHi / s.trueC] : [0, 0];
+  const c = (cls, v, l, p) => `<div class="kpi ${cls}"><div class="v">${v}</div><div class="l">${l}</div><div class="pct">${p}</div></div>`;
+  return `<div class="kpis kpis9">
+   ${c("", n0(s.tpl) + " h", "Total capacity: template hours", scope)}
+   ${c("", n0(s.filled) + " h", "Booked hours", `${pc(s.filled, s.tpl)} of capacity · ${n0(s.bk)} visits`)}
+   ${c("green", n0(s.used) + " h", "Completed hours (checked out)", `${pc(s.used, s.tpl)} of capacity · ${pc(s.used, s.filled)} of booked · ${n0(s.nc)} visits`)}
+   ${c("", n0(s.free) + " h", "Unfilled hours", `${pc(s.free, s.tpl)} of capacity`)}
+   ${c("red", n0(s.freeBlocked) + " h", "Unfilled and blocked by the head count", `${pc(s.freeBlocked, s.free)} of unfilled · ${n0(s.blocked)} whole hours`)}
+   ${c("hl", n0(s.openC), "Bookings the forecast offers at blocked calendars", `${pc(s.openC, s.blocked)} of blocked whole hours · ${n0(s.trueC)} really free (${pc(s.trueC, s.openC)})`)}
+   ${c("hl", rng(s.refLo, s.refHi), "Estimated new-patient bookings", `refill ${rf[0].toFixed(0)}–${rf[1].toFixed(0)}% of the really free hours`)}
+   ${c("hl", rng(s.compLo, s.compHi), "Estimated completed visits (conversion)", `${(100 * k).toFixed(0)}% of booked hours complete`)}
+   ${c("green", `${usd(s.usdLo)}–${usd(s.usdHi)}`, "Estimated dollars gained", `$${d} per completed visit · +${pc(s.compLo, s.nc)} to +${pc(s.compHi, s.nc)} on completed visits`)}
+  </div>`;
+}
+
+// ---------- Overview ----------
+function overview() {
+  const o = ENGINE.org(R), W = D.meta.weeks, months = o.weeksInWindow / 4.345;
+  const rows = [];
+  for (let i = R.start; i < R.NW; i++) {
+    const r = { w: W[i], blocked: 0, trueC: 0, overC: 0 };
+    D.providers.forEach((p, pi) => { const q = R.P[pi]; if (q.closed[i]) { r.blocked += p.fw[i]; r.trueC += Math.min(q.open[i], p.fw[i]); r.overC += q.over[i]; } });
+    r.rest = Math.max(0, r.blocked - r.trueC); rows.push(r);
+  }
+  let nOpen = 0, nOpenClosed = 0, nCal = 0, nCalClosed = 0;
+  D.providers.forEach((p, pi) => { const q = R.P[pi]; if (!p.now.en) return; if (q.next.open > 0) { nOpen += q.next.open; nCal++; if (q.closed[R.NW - 1]) { nOpenClosed += q.next.open; nCalClosed++; } } });
+  const hol = D.meta.holidays[D.meta.nextWeek];
+  return `<h1>Opening blocked therapy hours with forecast free therapy hours</h1>
+  <p class="sub">Replay window ${fdy(W[R.start])} to ${fdy(addDays(D.meta.lastWeek, 6))} (${o.weeksInWindow} weeks, ${o.providers} therapists with the panel cap on).
+  1 booking = 1 hour. Lakehouse staging data, synced from production.</p>
+  <h2>Capacity to dollars (replay window)</h2>
+  ${kpiStrip(o, `${o.providers} providers with the cap on or evaluated`)}
+  <div class="kpis">
+   <div class="kpi red"><div class="v">${n0(o.blocked)} h</div><div class="l">Whole free hours at calendars closed by today's head count (${n0(o.closedWeeks)} calendar-weeks)</div></div>
+   <div class="kpi hl"><div class="v">${n0(o.openC)}</div><div class="l">Bookings the forecast would have offered at those calendars, ${n0(o.openWC)} weeks at ${o.provOpenC} therapists</div></div>
+   <div class="kpi green"><div class="v">${n0(o.trueC)}</div><div class="l">Of those, hours that really stayed free (${pc(o.trueC, o.openC)}). The rest, ${n0(o.overC)}, would have competed with panel patients.</div></div>
+   <div class="kpi hl"><div class="v">${rng(o.refLo, o.refHi)}</div><div class="l">New-patient bookings that would have filled them (estimated range)</div></div>
+   <div class="kpi hl"><div class="v">${rng(o.compLo, o.compHi)}</div><div class="l">Completed visits at ${(100 * R.cfg.kept).toFixed(0)}% kept</div></div>
+   <div class="kpi green"><div class="v">${usd(o.usdLo)}–${usd(o.usdHi)}</div><div class="l">Revenue at $${R.cfg.dollars} per completed visit (${usd(o.usdLo / months)}–${usd(o.usdHi / months)} a month)</div></div>
+  </div>
+  <div class="cols">
+   <div class="card"><h3>Weekly: free hours blocked by head count, and what the forecast recovers</h3>
+    ${weeklyChart(rows, { keys: ["trueC", "rest"], colors: ["#00A3BF", "#FFBDAD"], labels: ["Recovered by the forecast (really free)", "Still blocked (the forecast kept it back)"], line: null })}
+    <p class="small sub">Over-opened bookings at closed calendars (not shown as bars): ${n0(o.overC)} in the window.</p></div>
+   <div class="card"><h3>How safe the forecast is (all panel-on therapist-weeks)</h3>
+    <table><tr><td class="l">Therapist-weeks the forecast evaluated</td><td>${n0(o.evalW)}</td></tr>
+    <tr><td class="l">Bookings offered, all panel-on calendars</td><td>${n0(o.opened)}</td></tr>
+    <tr><td class="l">Offered but not really free (over-opened)</td><td>${n0(o.over)} (${pc(o.over, o.opened)})</td></tr>
+    <tr><td class="l">Safe weeks (nothing over-opened)</td><td>${pc(o.safeW, o.evalW)}</td></tr>
+    <tr><td class="l">Safe when it opened</td><td>${pc(o.openW - countOverWeeks(), o.openW)}</td></tr>
+    <tr><td class="l">Panel patients at risk at closed calendars (over-opened bookings)</td><td>${n0(o.overC)}</td></tr>
+    <tr><td class="l">New-patient hours at calendars open today that the forecast would have held back</td><td>${n0(o.heldBack)}</td></tr>
+    <tr><td class="l">Pilot-eligible therapists (Config page criteria)</td><td>${o.eligible}</td></tr></table>
+    <p class="small sub">An over-opened booking is a new patient in an hour a panel patient later wanted. It is an upper bound on harm: nobody is double-booked, the panel patient books another hour.</p></div>
+  </div>
+  <div class="cols">
+   <div class="card"><h3>Next week (${fd(D.meta.nextWeek)}) on the live calendar</h3>
+    ${hol ? `<div class="box warn">${hol} week: the holiday guardrail opens nothing by forecast. Turn it off on the Config page to preview.</div>` : ""}
+    <p>The forecast offers <b>${n0(nOpen)}</b> bookings at <b>${nCal}</b> panel-on calendars, of which <b>${n0(nOpenClosed)}</b> at <b>${nCalClosed}</b> calendars closed by head count now.
+    The live calendar caps each offer at the whole free hours already on it.</p></div>
+   <div class="card"><h3>How to read a provider</h3><ol>
+    <li><b>What really happened</b>: every hour of the template, coloured by its outcome.</li>
+    <li><b>Today's head count</b>: Active panel rows vs threshold. Closed calendars hide their free hours.</li>
+    <li><b>Checked-out cap</b>: only patients the provider has seen count. A comparison, not the proposal. <a href="#/methods">See which providers it opens</a>.</li>
+    <li><b>Forecast free therapy hours</b>: on Monday, forecast the hours that will stay free, keep a margin back, offer the rest as whole bookings.</li></ol>
+    <p><a href="#/providers">Open the provider list</a> and click a provider, or see <a href="#/methods">which cap method opens which providers</a>.</p></div>
+  </div>`;
+  function countOverWeeks() { let n = 0; D.providers.forEach((p, pi) => { const q = R.P[pi]; for (let i = R.start; i < R.NW; i++) if (q.capped[i] && q.over[i] > 0) n++; }); return n; }
+}
+
+// ---------- Shared helpers: cap method today, clinics ----------
+// From the nightly table: open = Active rows below the threshold; checkedout = closed by Active rows but open when only
+// patients already seen (checked out) count; newrule = closed under both, so only the forecast rule can open it.
+function methodOf(p) {
+  const n = p.now;
+  if (!n.en || !(n.thr > 0) || n.hc == null) return "off";
+  if (n.hc < n.thr) return "open";
+  return n.seen < n.thr ? "checkedout" : "newrule";
+}
+const MLAB = { off: "Panel off", open: "Open today", checkedout: "Unblocked by checked-out cap", newrule: "Needs new rule" };
+const MTAG = { off: "grey", open: "o", checkedout: "co", newrule: "nr" };
+const mTag = m => `<span class="tag ${MTAG[m]}">${MLAB[m]}</span>`;
+const clName = e => D.clinics[e.c].name;
+const clNames = p => p.clinics.map(clName);
+const arrOf = (p, e, k) => (e && e[k]) || p[k];
+const sumTo = (a, from, to) => { let s = 0; for (let i = Math.max(0, from); i < Math.min(to, a.length); i++) s += a[i] || 0; return s; };
+
+// ---------- Cap methods ----------
+function methods() {
+  const g = { open: [], checkedout: [], newrule: [] };
+  let off = 0;
+  D.providers.forEach((p, pi) => { const m = methodOf(p); if (m === "off") off++; else g[m].push({ p, pi, q: R.P[pi] }); });
+  const closed = g.checkedout.length + g.newrule.length, capped = closed + g.open.length;
+  const hrs = a => a.reduce((s, x) => s + Math.floor(x.p.next.free || 0), 0);
+  const offer = a => a.reduce((s, x) => s + x.q.next.open, 0), offerN = a => a.filter(x => x.q.next.open > 0).length;
+  const rows = [];
+  for (let i = R.start; i < R.NW; i++) {
+    const r = { w: D.meta.weeks[i], co: 0, nr: 0 };
+    D.providers.forEach((p, pi) => { const q = R.P[pi]; if (q.closed[i]) { if (q.seenClosed[i]) r.nr++; else r.co++; } });
+    rows.push(r);
+  }
+  const list = (a, title) => `<div class="card"><h3>${title} (${a.length})</h3>
+   <div class="tablewrap short"><table><thead><tr><th class="l">Provider id</th><th class="l">Clinics</th><th class="l">State</th><th>Threshold</th><th>Active rows</th><th>Seen</th><th>Free h next week</th><th>Forecast offers next week</th><th>Weeks closed (replay)</th></tr></thead><tbody>
+   ${a.slice().sort((x, y) => (y.p.next.free || 0) - (x.p.next.free || 0)).map(({ p, pi, q }) => { const s = ENGINE.summ(R, pi, R.start, R.NW);
+     return `<tr class="click" data-id="${p.id}"><td class="l">${p.id}${p.pilot ? '<span class="tag pilot">PILOT</span>' : ""}</td><td class="l">${clNames(p).join(", ") || "–"}</td><td class="l">${p.state || ""}</td>
+     <td>${p.now.thr}</td><td>${p.now.hc}</td><td>${p.now.seen}</td><td>${n0(Math.floor(p.next.free || 0))}</td><td>${n0(q.next.open)}</td><td>${s.closedWeeks} / ${s.capWeeks}</td></tr>`; }).join("")}
+   </tbody></table></div></div>`;
+  return `<h1>Which providers each cap method opens</h1>
+  <p class="sub">Today's state from the nightly table of ${fd(D.meta.goldNight)}, ${capped} providers with the panel on and a threshold above 0 (${off} more have the panel off).
+  Next-week hours are the whole free hours on the live calendar for the week of ${fd(D.meta.nextWeek)}.</p>
+  <div class="kpis">
+   <div class="kpi"><div class="v">${capped}</div><div class="l">Providers with the cap on</div></div>
+   <div class="kpi green"><div class="v">${g.open.length}</div><div class="l">Open today under the head count of Active rows</div></div>
+   <div class="kpi red"><div class="v">${closed}</div><div class="l">Closed today by the head count of Active rows (${n0(hrs([...g.checkedout, ...g.newrule]))} free h next week)</div></div>
+   <div class="kpi hl"><div class="v">${g.checkedout.length}</div><div class="l"><b>Unblocked by the checked-out cap</b>: closed by Active rows, open when only patients already seen count. ${n0(hrs(g.checkedout))} free h next week</div></div>
+   <div class="kpi" style="border-left:4px solid #C25100"><div class="v">${g.newrule.length}</div><div class="l"><b>Need the new rule</b>: still closed when only seen patients count. ${n0(hrs(g.newrule))} free h next week</div></div>
+   <div class="kpi hl"><div class="v">${offerN(g.newrule)} / ${n0(offer(g.newrule))}</div><div class="l">Of the providers who need the new rule, how many the forecast would open next week, and its bookings</div></div>
+  </div>
+  <div class="box info"><b>Checked-out cap</b>: the same threshold, but only Active panel patients the provider has already seen (a checked-out visit) count toward it. Patients who are only booked do not.
+  <b>Needs new rule</b>: seen patients alone reach the threshold, so this method cannot open the calendar. The forecast rule decides it by free hours.
+  The checked-out cap opens every free hour with no limit on how many new patients join; the forecast rule offers a number of bookings.</div>
+  <div class="card"><h3>Week by week: providers closed by the head count of Active rows, and which method opens them</h3>
+   ${weeklyChart(rows, { keys: ["co", "nr"], colors: ["#0747A6", "#C25100"], labels: ["Unblocked by the checked-out cap", "Still closed: need the new rule"], line: null, h: 200 })}
+   <p class="small sub">Providers per replay week. Weeks before the nightly table use head counts rebuilt from Galaxy's panel history (marked "estimated" on the provider page).</p></div>
+  <div class="cols">${list(g.checkedout, "Unblocked by the checked-out cap")}${list(g.newrule, "Need the new rule")}</div>`;
+}
+
+// ---------- Providers ----------
+let ROWS = null, CROWS = null, view = "provider";
+function buildRows() {
+  const NW = R.NW, q13 = NW - 13;
+  ROWS = []; CROWS = [];
+  D.providers.forEach((p, pi) => {
+    const s = ENGINE.summ(R, pi, R.start, NW), r13 = ENGINE.summ(R, pi, q13, NW), r4 = ENGINE.summ(R, pi, NW - 4, NW), e = ENGINE.eligible(R, pi), m = methodOf(p);
+    const base = { pi, id: p.id, state: p.state || "", cred: p.cred || "", pilot: p.pilot, elig: e.ok, panelStart: p.panelStart || "",
+      thr: p.now.thr, hc: p.now.hc, seen: p.now.seen, en: p.now.en, method: m, closedNow: m === "checkedout" || m === "newrule" };
+    ROWS.push({ ...base, clinic: clNames(p).join(", "), clinics: p.clinics.map(x => x.c),
+      tplWk: r13.tpl / 13, tplMo: r4.tpl, tplQ: r13.tpl, free13: sumTo(p.free, q13, NW), nc: r13.nc, nl: r13.nl, oB13: sumTo(p.oB, q13, NW), oC13: sumTo(p.oC, q13, NW),
+      blocked: s.blocked, closedWeeks: s.closedWeeks, capWeeks: s.capWeeks, openC: s.openC, trueC: s.trueC, over: s.over, safe: s.evalW ? 100 * s.safeW / s.evalW : null,
+      refLo: s.refLo, refHi: s.refHi, usdLo: s.usdLo, usdHi: s.usdHi });
+    p.clinics.forEach(ce => { const t = arrOf(p, ce, "tpl");
+      CROWS.push({ ...base, clinic: clName(ce), cid: ce.c, tplWk: sumTo(t, q13, NW) / 13, tplMo: sumTo(t, NW - 4, NW), tplQ: sumTo(t, q13, NW), free13: sumTo(arrOf(p, ce, "free"), q13, NW),
+        nc: sumTo(arrOf(p, ce, "nc"), q13, NW), nl: sumTo(arrOf(p, ce, "nl"), q13, NW), oB13: sumTo(arrOf(p, ce, "oB"), q13, NW), oC13: sumTo(arrOf(p, ce, "oC"), q13, NW) });
+    });
+  });
+}
+const PCOLS = [["id", "Provider id", "l"], ["clinic", "Clinics", "l"], ["state", "State", "l"], ["panelStart", "Panel since", "l"], ["thr", "Threshold"], ["hc", "Active rows now"], ["seen", "Seen now"],
+  ["closedNow", "Now"], ["method", "Cap method", "l"], ["tplWk", "Template h/week"], ["tplMo", "Template h, 4 wk"], ["tplQ", "Template h, 13 wk"], ["nc", "Completed, 13 wk"], ["nl", "Lost, 13 wk"],
+  ["oB13", "Out-of-schedule booked, 13 wk"], ["oC13", "Out-of-schedule completed, 13 wk"],
+  ["closedWeeks", "Weeks closed"], ["blocked", "Blocked free h"], ["openC", "Forecast offers there"], ["trueC", "Really free"], ["over", "Over-opened"], ["safe", "Safe weeks"],
+  ["refLo", "New patients (est.)"], ["usdLo", "Revenue (est.)"]];
+const CCOLS = [["id", "Provider id", "l"], ["clinic", "Clinic", "l"], ["state", "State", "l"], ["thr", "Threshold"], ["hc", "Active rows now"], ["seen", "Seen now"], ["closedNow", "Now"],
+  ["method", "Cap method", "l"], ["tplWk", "Template h/week"], ["tplMo", "Template h, 4 wk"], ["tplQ", "Template h, 13 wk"], ["free13", "Free h, 13 wk"], ["nc", "Completed, 13 wk"], ["nl", "Lost, 13 wk"],
+  ["oB13", "Out-of-schedule booked, 13 wk"], ["oC13", "Out-of-schedule completed, 13 wk"]];
+function cellOf(r, k) {
+  switch (k) {
+    case "id": return `<td class="l"><b>${r.id}</b>${r.pilot ? '<span class="tag pilot">PILOT</span>' : ""}${r.elig ? '<span class="tag elig">ELIGIBLE</span>' : ""}<div class="small sub">${r.cred}</div></td>`;
+    case "clinic": case "state": return `<td class="l">${r[k]}</td>`;
+    case "panelStart": return `<td class="l">${r.panelStart ? fd(r.panelStart) : "–"}</td>`;
+    case "thr": case "hc": case "seen": return `<td>${r[k] ?? "–"}</td>`;
+    case "closedNow": return `<td>${!r.en ? '<span class="tag grey">OFF</span>' : r.closedNow ? '<span class="tag c">CLOSED</span>' : '<span class="tag o">OPEN</span>'}</td>`;
+    case "method": return `<td class="l">${r.method === "off" || r.method === "open" ? '<span class="sub">–</span>' : mTag(r.method)}</td>`;
+    case "tplWk": return `<td>${n1(r.tplWk)}</td>`;
+    case "closedWeeks": return `<td>${r.closedWeeks} / ${r.capWeeks}</td>`;
+    case "blocked": return `<td><b>${n0(r.blocked)}</b></td>`;
+    case "safe": return `<td>${r.safe == null ? "–" : r.safe.toFixed(0) + "%"}</td>`;
+    case "refLo": return `<td>${rng(r.refLo, r.refHi, n1)}</td>`;
+    case "usdLo": return `<td>${usd(r.usdLo)}–${usd(r.usdHi)}</td>`;
+    default: return `<td>${n0(r[k])}</td>`;
+  }
+}
+function providers() {
+  if (!ROWS) buildRows();
+  const byClinic = view === "clinic", cols = byClinic ? CCOLS : PCOLS, q = filt.q.toLowerCase();
+  if (!cols.some(c => c[0] === sortKey)) { sortKey = byClinic ? "tplQ" : "blocked"; sortDir = -1; }
+  let rows = (byClinic ? CROWS : ROWS).filter(r => (!filt.panelOn || r.en) && (!filt.closedNow || r.closedNow) && (!filt.pilots || r.pilot) && (!filt.elig || r.elig)
+    && (!filt.co || r.method === "checkedout") && (!filt.nr || r.method === "newrule")
+    && (!filt.clinic || (byClinic ? String(r.cid) === filt.clinic : r.clinics.includes(+filt.clinic)))
+    && (!q || String(r.id).includes(q) || r.state.toLowerCase().includes(q) || r.clinic.toLowerCase().includes(q)));
+  rows.sort((a, b) => { const x = a[sortKey], y = b[sortKey]; return (x == null) - (y == null) || (x < y ? -1 : x > y ? 1 : 0) * sortDir; });
+  const tot = k => rows.reduce((a, r) => a + (r[k] || 0), 0), cnt = m => new Set(rows.filter(r => r.method === m).map(r => r.id)).size;
+  const clinicOpts = D.clinics.map((c, i) => [i, c.name]).filter(([i]) => CROWS.some(r => r.cid === i)).sort((a, b) => a[1].localeCompare(b[1]));
+  return `<h1>Panel providers</h1>
+  <p class="sub">Providers are shown by id; the id-to-name sheet is kept separately. Template, completed, lost and out-of-schedule: last 13 complete weeks (4 weeks for the month column).
+  ${byClinic ? "One row per provider and clinic. The cap (threshold, Active rows, Seen, Now, Cap method) is set per provider, so it repeats on each of the provider's clinic rows." : `Blocked hours and forecast columns: replay window from ${fd(D.meta.weeks[R.start])}, weeks the cap was on.`}
+  Click a column to sort, a row to open the provider.</p>
+  <div class="filters"><input type="search" id="q" placeholder="Search id, clinic or state" value="${filt.q}">
+   <label>View <select id="fView"><option value="provider" ${byClinic ? "" : "selected"}>One row per provider</option><option value="clinic" ${byClinic ? "selected" : ""}>One row per provider and clinic</option></select></label>
+   <label>Clinic <select id="fClinic"><option value="">All clinics</option>${clinicOpts.map(([i, n]) => `<option value="${i}" ${filt.clinic === String(i) ? "selected" : ""}>${n}</option>`).join("")}</select></label>
+   <label><input type="checkbox" id="fPanel" ${filt.panelOn ? "checked" : ""}> Panel on</label>
+   <label><input type="checkbox" id="fClosed" ${filt.closedNow ? "checked" : ""}> Closed by head count now</label>
+   <label><input type="checkbox" id="fCo" ${filt.co ? "checked" : ""}> Unblocked by checked-out cap</label>
+   <label><input type="checkbox" id="fNr" ${filt.nr ? "checked" : ""}> Needs new rule</label>
+   <label><input type="checkbox" id="fPilot" ${filt.pilots ? "checked" : ""}> Named pilots</label>
+   <label><input type="checkbox" id="fElig" ${filt.elig ? "checked" : ""}> Pilot-eligible by criteria</label></div>
+  <p class="sub">${byClinic ? `${rows.length} provider-clinic rows · ${new Set(rows.map(r => r.id)).size} providers` : `${rows.length} providers`} · <b>${cnt("checkedout")}</b> unblocked by the checked-out cap · <b>${cnt("newrule")}</b> need the new rule
+   ${byClinic ? "" : ` · blocked ${n0(tot("blocked"))} h · forecast really free ${n0(tot("trueC"))} · new patients ${rng(tot("refLo"), tot("refHi"))} · ${usd(tot("usdLo"))}–${usd(tot("usdHi"))}`}</p>
+  <div class="tablewrap"><table><thead><tr>${cols.map(([k, l, c]) => `<th class="${c || ""}" data-k="${k}">${l}${sortKey === k ? (sortDir > 0 ? " ▲" : " ▼") : ""}</th>`).join("")}</tr></thead><tbody>
+  ${rows.map(r => `<tr class="click" data-id="${r.id}">${cols.map(([k]) => cellOf(r, k)).join("")}</tr>`).join("")}</tbody></table></div>`;
+}
+function wireProviders() {
+  document.querySelectorAll("th[data-k]").forEach(th => th.onclick = () => { const k = th.dataset.k; sortDir = sortKey === k ? -sortDir : -1; sortKey = k; render(); });
+  document.querySelectorAll("tr[data-id]").forEach(tr => tr.onclick = () => location.hash = `#/provider/${tr.dataset.id}`);
+  $("#q").oninput = e => { filt.q = e.target.value; const pos = e.target.selectionStart; render(); const el = $("#q"); el.focus(); el.setSelectionRange(pos, pos); };
+  $("#fView").onchange = e => { view = e.target.value; render(); };
+  $("#fClinic").onchange = e => { filt.clinic = e.target.value; render(); };
+  [["#fPanel", "panelOn"], ["#fClosed", "closedNow"], ["#fCo", "co"], ["#fNr", "nr"], ["#fPilot", "pilots"], ["#fElig", "elig"]].forEach(([s, k]) => $(s).onchange = e => { filt[k] = e.target.checked; render(); });
+}
+function wireMethods() { document.querySelectorAll("tr[data-id]").forEach(tr => tr.onclick = () => location.hash = `#/provider/${tr.dataset.id}`); }
+
+
+// ---------- Provider detail ----------
+// One clinic's calendar for week k. Returns [html, bookings placed]; the forecast's bookings are drawn on the earliest free hours.
+function calendar(e, k, nBook) {
+  const cells = e.cal[k], keys = Object.keys(cells), all = e.cal.flatMap(c => Object.keys(c));
+  if (!all.length) return ["", 0];
+  const days = [...new Set(all.map(x => +x.split("|")[0]))].sort((a, b) => a - b), hrs = all.map(x => +x.split("|")[1]);
+  const hmin = Math.min(...hrs), hmax = Math.max(...hrs);
+  const free = keys.filter(x => cells[x] === "f").sort((a, b) => { const [da, ha] = a.split("|").map(Number), [db, hb] = b.split("|").map(Number); return da - db || ha - hb; });
+  const fc = new Set(free.slice(0, nBook));
+  let g = `<div class="cal" style="grid-template-columns:32px repeat(${days.length},1fr)"><div></div>${days.map(d => `<div style="text-align:center">${DAYN[d]}</div>`).join("")}`;
+  for (let h = hmin; h <= hmax; h++) {
+    g += `<div style="text-align:right;padding-right:3px">${h > 12 ? h - 12 : h}${h >= 12 ? "p" : "a"}</div>`;
+    days.forEach(d => { const key = `${d}|${h}`, kind = cells[key]; g += `<div class="cell ${kind || "none"} ${fc.has(key) ? "fc" : ""}" title="${kind ? KIND[kind] : ""}"></div>`; });
+  }
+  return [g + "</div>", Math.min(nBook, free.length)];
+}
+function weekCard(p, q, k) {
+  const i = R.NW - 5 + k, w = D.meta.weeks[i], cells = p.clinics.flatMap(e => Object.values(e.cal[k])), cnt = t => cells.filter(c => c === t).length;
+  const hc = p.hc[i], seen = p.seen[i], thr = p.thr[i], fw = p.fw[i], est = p.src[i] === "r" ? ' <span class="small sub">(estimated count)</span>' : "";
+  const [lo, hi] = R.rates[q.pi ?? 0];
+  const r1 = !q.capped[i] ? "<b>Today's rule</b>: panel cap off this week, so new patients could book." :
+    `<b>Today's rule</b>: ${hc} Active rows vs threshold ${thr}${est} → <span class="tag ${q.closed[i] ? "c" : "o"}">${q.closed[i] ? "CLOSED" : "OPEN"}</span><br>` +
+    (q.closed[i] ? `<b>${n0(fw)}</b> whole free hours new patients could not book. ${Math.max(0, hc - seen)} of the ${hc} rows were patients never seen.` : "New patients could book the free hours.");
+  const r2 = !q.capped[i] ? "<b>Checked-out cap</b>: cap off." :
+    `<b>Checked-out cap</b>: ${seen} seen vs threshold ${thr} → <span class="tag ${q.seenClosed[i] ? "c" : "o"}">${q.seenClosed[i] ? "CLOSED" : "OPEN"}</span><br>` +
+    (q.seenClosed[i] ? "Still closed: seen patients alone reach the threshold, so this week needs the new rule." : `Opens all ${n0(fw)} free hours, with no limit on how many new patients join.`);
+  let r3;
+  if (q.fc[i] == null) r3 = `<b>Forecast free therapy hours</b>: offers nothing, ${q.guard[i]}.`;
+  else {
+    const tr = Math.min(q.open[i], fw);
+    r3 = `<b>Forecast free therapy hours</b>: offers <b>${q.open[i]}</b> booking${q.open[i] === 1 ? "" : "s"}<br><span class="sub">${(100 * q.share[i]).toFixed(0)}% of template usually ends free → expects ${n1(q.fc[i])} h, keeps ${n1(q.margin[i])} h back (c ${R.cw[i]})</span><br>` +
+      (q.open[i] === 0 ? "Nothing offered: the margin is larger than the expected free time." : q.over[i] === 0 ? `<span class="tag g">SAFE</span> all ${q.open[i]} were still free at week end.` : `<span class="tag w">OVER BY ${q.over[i]}</span> only ${n0(fw)} whole hours stayed free.`) +
+      (q.closed[i] && tr > 0 ? `<br>Recovers ${tr} blocked hour${tr === 1 ? "" : "s"}: about ${n1(tr * lo)}–${n1(tr * hi)} new-patient bookings.` : "");
+  }
+  let left = q.open[i], grids = "";
+  p.clinics.forEach(e => {
+    const [html, used] = calendar(e, k, left); left -= used;
+    if (!html) return;
+    grids += (p.clinics.length > 1 ? `<div class="clname">${clName(e)} <span class="sub small">${n1(arrOf(p, e, "tpl")[i])} h template · ${n0(arrOf(p, e, "fw")[i])} h free</span></div>` : "") + html;
+  });
+  if (!grids) grids = `<p class="sub small">No template hours.</p>`;
+  return `<div class="week ${q.closed[i] ? "isclosed" : ""} ${q.capped[i] && !q.seenClosed[i] ? "seenopen" : ""}"><h3>Week of ${fd(w)}${D.meta.holidays[w] ? ` <span class="tag grey">${D.meta.holidays[w]}</span>` : ""}</h3>
+   <div class="small sub">${n1(p.tpl[i])} h template · ${cnt("p") + cnt("n")} h seen · ${cnt("l")} h lost · <b>${n0(fw)} h free</b></div>
+   ${grids}
+   <div class="rule r1">${r1}</div><div class="rule r2">${r2}</div><div class="rule r3">${r3}</div></div>`;
+}
+// Booked and completed visits, all and out of schedule (a day with no template): one row for the period since the panel started, one for the last 5 weeks, then one row per week.
+function oosCard(p, e, label, from) {
+  const bk = arrOf(p, e, "bk"), oB = arrOf(p, e, "oB"), nc = arrOf(p, e, "nc"), oC = arrOf(p, e, "oC"), NW = R.NW, W = D.meta.weeks;
+  const row = (l, a, b, strong) => { const x = sumTo(oC, a, b), y = sumTo(nc, a, b);
+    return `<tr><td class="l">${strong ? `<b>${l}</b>` : l}</td><td>${n0(sumTo(bk, a, b))}</td><td>${n0(y)}</td><td>${n0(sumTo(oB, a, b))}</td><td>${n0(x)}</td><td>${pc(x, y)}</td></tr>`; };
+  let t = row(`Since ${fd(W[from])}`, from, NW, true) + row("Last 5 weeks", NW - 5, NW, true);
+  for (let i = NW - 5; i < NW; i++) t += row(`Week of ${fd(W[i])}`, i, i + 1);
+  return `<div class="card"><h3>${label}</h3><table><tr><th class="l">Period</th><th>Booked, all</th><th>Completed, all</th><th>Out-of-schedule booked</th><th>Out-of-schedule completed</th><th>Out-of-schedule share of completed</th></tr>${t}</table></div>`;
+}
+function provider(id) {
+  const pi = D.providers.findIndex(p => p.id == id); if (pi < 0) return "<p>Not found.</p>";
+  const p = D.providers[pi], q = R.P[pi]; q.pi = pi;
+  const W = D.meta.weeks, from = p.panelStart ? Math.max(0, W.findIndex(w => w >= mondayOf(p.panelStart))) : R.start, NW = R.NW, q13 = NW - 13;
+  const s = ENGINE.summ(R, pi, from, NW), e = ENGINE.eligible(R, pi), [lo, hi] = R.rates[pi], m = methodOf(p), n = p.now;
+  const rows = [];
+  for (let i = from; i < NW; i++) rows.push({ w: W[i], blocked: q.closed[i] ? p.fw[i] : 0, openFree: q.closed[i] === false ? p.fw[i] : 0, fc: q.open[i] });
+  let hcOpenW = 0, hcHours = 0, seenOpenW = 0, seenHours = 0, fcW = 0;
+  for (let i = from; i < NW; i++) { if (q.closed[i] == null) continue; if (!q.closed[i]) { hcOpenW++; hcHours += p.fw[i]; } if (!q.seenClosed[i]) { seenOpenW++; seenHours += p.fw[i]; } if (q.open[i] > 0) fcW++; }
+  const stepBtns = ["1. What happened", "2. Today's head count", "3. Checked-out cap", "4. Forecast free therapy hours"].map((l, j) => `<button class="${j <= step ? "on" : ""}" data-s="${j}">${l}</button>`).join("");
+  const nxt = `Next week (${fd(D.meta.nextWeek)}): ${n0(Math.floor(p.next.free || 0))} whole free h on the live calendar; the forecast would offer ${q.next.open} booking${q.next.open === 1 ? "" : "s"}${q.next.guard ? ` (${q.next.guard})` : ""}.`;
+  const mbox = { off: `<div class="box">${mTag(m)} The panel cap is off for this provider, so new patients can book.</div>`,
+    open: `<div class="box good">${mTag(m)} ${n.hc} Active rows vs threshold ${n.thr}: below the threshold, so new patients can book today. ${nxt}</div>`,
+    checkedout: `<div class="box info">${mTag(m)} <b>Closed today by the head count</b> (${n.hc} Active rows ≥ threshold ${n.thr}), but only <b>${n.seen}</b> of them are patients already seen. The checked-out cap would open this calendar. ${nxt}</div>`,
+    newrule: `<div class="box warn">${mTag(m)} <b>Closed today by the head count</b> (${n.hc} Active rows ≥ threshold ${n.thr}) and still closed when only seen patients count (${n.seen} ≥ ${n.thr}). Only the forecast rule can open it. ${nxt}</div>` }[m];
+  const multi = p.clinics.length > 1;
+  const clinicTable = multi ? `<div class="card"><h3>By clinic (last 13 weeks)</h3><table><tr><th class="l">Clinic</th><th>Template h</th><th>Free h</th><th>Completed</th><th>Lost</th><th>Out-of-schedule booked</th><th>Out-of-schedule completed</th></tr>
+    ${p.clinics.map(ce => `<tr><td class="l">${clName(ce)}</td>${["tpl", "free", "nc", "nl", "oB", "oC"].map(k => `<td>${n0(sumTo(arrOf(p, ce, k), q13, NW))}</td>`).join("")}</tr>`).join("")}</table>
+    <p class="small sub">The panel cap, head counts and the forecast are per provider, across all clinics. Calendars, hours and visits below are split by clinic.</p></div>` : "";
+  return `<p><a href="#/providers">← Providers</a></p>
+  <h1>Provider ${p.id}${p.pilot ? '<span class="tag pilot">PILOT</span>' : ""}${e.ok ? '<span class="tag elig">ELIGIBLE</span>' : ""}</h1>
+  <p class="sub">${p.cred || ""} ${p.state || ""} · ${p.clinics.length ? clNames(p).join(" · ") : "no clinic in the last 13 weeks"} · panel since ${p.panelStart ? fdy(p.panelStart) : "unknown"} · threshold ${n.thr ?? "–"} · ${n.hc ?? "–"} Active rows, ${n.seen ?? "–"} seen (night of ${fd(D.meta.goldNight)})
+  ${e.ok ? "" : `· <span class="small">not pilot-eligible: ${e.why.join("; ")}</span>`}</p>
+  ${mbox}
+  <h2>Since the panel started (${fd(W[from])} to ${fd(addDays(D.meta.lastWeek, 6))}, ${NW - from} weeks)</h2>
+  ${kpiStrip(s, `${n1(s.tpl / Math.max(1, s.weeks))} h a working week`)}
+  <div class="kpis">
+   <div class="kpi"><div class="v">${n0(s.tpl)} h</div><div class="l">Template hours (${n1(s.tpl / Math.max(1, s.weeks))} a working week)</div></div>
+   <div class="kpi"><div class="v">${n0(s.nc)} / ${n0(s.nl)}</div><div class="l">Completed / lost appointments (lost = no-show or change under 24 h, ${n0(s.lost)} h)</div></div>
+   <div class="kpi red"><div class="v">${n0(s.blocked)} h</div><div class="l">Free hours blocked by head count, ${s.closedWeeks} of ${s.capWeeks} weeks closed</div></div>
+   <div class="kpi hl"><div class="v">${n0(s.openC)}</div><div class="l">The forecast offers at those weeks: ${n0(s.trueC)} really free, ${n0(s.overC)} over-opened</div></div>
+   <div class="kpi hl"><div class="v">${rng(s.refLo, s.refHi, n1)}</div><div class="l">New-patient bookings (refill ${(100 * lo).toFixed(0)}–${(100 * hi).toFixed(0)}%), ${rng(s.compLo, s.compHi, n1)} completed</div></div>
+   <div class="kpi green"><div class="v">${usd(s.usdLo)}–${usd(s.usdHi)}</div><div class="l">Revenue at $${R.cfg.dollars} per completed visit</div></div>
+  </div>
+  <div class="cols"><div class="card"><h3>Three rules over the same weeks</h3>
+   <table><tr><th class="l">Rule</th><th>Weeks new patients could book</th><th>Hours offered</th><th>Blocked hours recovered</th><th>Limit on intake</th></tr>
+   <tr><td class="l">Today's head count</td><td>${hcOpenW} of ${s.capWeeks}</td><td>${n0(hcHours)}</td><td>0</td><td class="l">none while open, nothing while closed</td></tr>
+   <tr><td class="l">Checked-out cap</td><td>${seenOpenW} of ${s.capWeeks}</td><td>${n0(seenHours)}</td><td>${n0(s.seenOpp)}</td><td class="l">none: all free hours, same threshold</td></tr>
+   <tr><td class="l"><b>Forecast free therapy hours</b></td><td>${fcW} of ${s.capWeeks}</td><td>${n0(s.opened)}</td><td><b>${n0(s.trueC)}</b></td><td class="l">forecast free hours − margin; safe ${s.evalW ? (100 * s.safeW / s.evalW).toFixed(0) : "–"}% of weeks</td></tr></table>
+   <p class="small sub">"Hours offered" for the two head counts is every whole free hour in weeks they leave open. The forecast offers fewer hours but in every week, so panel patients keep a margin.</p></div>
+   <div class="card"><h3>Week by week since the panel started</h3>
+   ${weeklyChart(rows, { keys: ["openFree", "blocked"], colors: ["#B3D4FF", "#FFBDAD"], labels: ["Free hours, calendar open today", "Free hours blocked by head count"], line: "fc", h: 200 })}
+   <p class="small sub">Dark line: bookings the forecast offers each week.</p></div></div>
+  ${clinicTable}
+  <h2>Out-of-schedule visits</h2>
+  <p class="sub small">Out of schedule = a visit on a day when the provider had no template hours. Booked = visits that held the time: kept, no-show, or changed within 24 h (cancelled early or by staff are not counted); completed = checked out. Weeks run Monday to Sunday.</p>
+  <div class="cols">${oosCard(p, null, multi ? "All clinics" : "Visits", from)}${multi ? p.clinics.map(ce => oosCard(p, ce, clName(ce), from)).join("") : ""}</div>
+  <h2>Last five weeks${multi ? ", by clinic" : ""}</h2>
+  <div class="steps">${stepBtns}</div>${legend()}
+  <div class="${[1, 2, 3].filter(k => step >= k).map(k => "a" + k).join(" ")}"><div class="weeks">${[0, 1, 2, 3, 4].map(k => weekCard(p, q, k)).join("")}</div></div>
+  <p class="small sub">The forecast sets a number of bookings, not specific hours: the teal squares place them on the earliest free hours for illustration. Head counts marked "estimated" come from Galaxy's panel history plus this provider's mean gap to the nightly table (${p.gap[0]} rows).</p>`;
+}
+
+// ---------- Config ----------
+let DRAFT, RD, dialHtml = "";
+const PARAMS = [
+  ["Forecast", [
+    ["decay", "Decay of older weeks", 0.3, 0.9, 0.05, "Weight of each older week in the free share. Lower = reacts faster to recent weeks.", "error, over-opened"],
+    ["tf", "Template factor", 0.8, 1.0, 0.01, "Shrinks next week's template for hours removed later (time off). Lower = safer, fewer hours.", "hours offered, over-opened"],
+    ["hist", "History weeks", 4, 20, 1, "Weeks used for the free share and the usual template.", "stability, new therapists"]]],
+  ["Safety", [
+    ["target", "Over-opened target, % of offered", 1, 15, 0.5, "c is re-fit every week so over-opened ≤ this share of offered bookings over the re-fit window.", "every KPI: higher = more hours, more risk"],
+    ["refit", "Re-fit window, weeks", 4, 20, 1, "How many recent weeks set c.", "how fast safety adapts"]]],
+  ["Guardrails", [
+    ["minHist", "Minimum weeks of history", 1, 8, 1, "No forecast for therapists with fewer template weeks.", "new therapists excluded"],
+    ["shortPct", "Short week if template under % of usual", 0, 90, 5, "Weeks with leave open nothing by forecast.", "over-opened in leave weeks"]]],
+  ["Demand and money", [
+    ["fixedLow", "Fixed refill low, %", 0, 100, 5, "Used when demand mode is fixed.", "new patients, revenue"],
+    ["fixedHigh", "Fixed refill high, %", 0, 100, 5, "Used when demand mode is fixed.", "new patients, revenue"],
+    ["keptPct", "Completed share of new-patient bookings, %", 10, 100, 1, "Data: new therapy patients complete about this share of booked hours.", "completed visits, revenue"],
+    ["dollars", "$ per completed visit", 50, 300, 1, "Estimate used on every page (decision D-12).", "revenue"]]],
+  ["Pilot selection", [
+    ["pMinWeeks", "Minimum replay weeks", 4, 30, 1, "Weeks the forecast was evaluated in the window.", "eligible pilots"],
+    ["pMinRecent", "Minimum weeks in the last 16", 0, 16, 1, "Recent track record.", "eligible pilots"],
+    ["pSafe", "Minimum safe weeks, %", 50, 100, 1, "Share of weeks with nothing over-opened.", "eligible pilots"],
+    ["pMaxOver", "Maximum over-opened h per week", 0, 1, 0.05, "Average over the replay.", "eligible pilots"],
+    ["pOpenWeeks", "Opened in at least N of the last 4 weeks", 0, 4, 1, "Has free time to offer now.", "eligible pilots"]]],
+];
+function cfgVal(c, k) { return k === "keptPct" ? Math.round(100 * c.kept) : c[k]; }
+function setCfg(c, k, v) { if (k === "keptPct") c.kept = v / 100; else c[k] = v; }
+function kpiRows(a, b) {
+  const L = [["Therapist-weeks the forecast evaluated", "evalW"], ["Weeks with any booking offered (all calendars)", "openW"], ["Providers with any booking offered (all calendars)", "provOpen"], ["Bookings offered, all panel-on calendars", "opened"],
+    ["Offered but not free (over-opened), all calendars", "over"], ["Over-opened % of offered", x => 100 * x.over / Math.max(1, x.opened), "%"], ["Safe weeks %", x => 100 * x.safeW / Math.max(1, x.evalW), "%"],
+    ["Closed calendars: blocked free hours", "blocked"], ["Closed calendars: bookings offered", "openC"], ["Closed calendars: really free (recovered)", "trueC"], ["Closed calendars: weeks with an opening", "openWC"], ["Closed calendars: providers with an opening", "provOpenC"],
+    ["Closed calendars: panel patients at risk (over-opened)", "overC"], ["New patients booked, low", "refLo"], ["New patients booked, high", "refHi"], ["Completed visits, low", "compLo"], ["Completed visits, high", "compHi"],
+    ["Revenue, low", "usdLo", "$"], ["Revenue, high", "usdHi", "$"], ["New-patient hours held back at open calendars", "heldBack"], ["Pilot-eligible therapists", "eligible"]];
+  return L.map(([l, k, u]) => {
+    const f = typeof k === "function" ? k : x => x[k], va = f(a), vb = f(b), d = vb - va;
+    const fmt = u === "%" ? x => x.toFixed(1) + "%" : u === "$" ? usd : n0;
+    return `<tr><td class="l">${l}</td><td>${fmt(va)}</td><td><b>${fmt(vb)}</b></td><td class="${Math.abs(d) < 1e-9 ? "" : d > 0 ? "up" : "down"}">${Math.abs(d) < 1e-9 ? "" : (d > 0 ? "+" : "") + (u === "%" ? d.toFixed(1) + " pt" : u === "$" ? usd(Math.abs(d)).replace("$", d < 0 ? "−$" : "$") : n0(d))}</td></tr>`;
+  }).join("");
+}
+function config() {
+  if (!DRAFT) { DRAFT = { ...AGREED }; RD = R; }
+  const oa = ENGINE.org(R), ob = ENGINE.org(RD), W = D.meta.weeks;
+  const eligList = D.providers.map((p, pi) => ({ p, e: ENGINE.eligible(RD, pi), s: ENGINE.summ(RD, pi, RD.start, RD.NW) })).filter(x => x.e.ok).sort((a, b) => b.s.blocked - a.s.blocked);
+  return `<h1>Config: tune the forecast and agree the parameters</h1>
+  <p class="sub">Move a setting and the whole replay re-runs. Compare the draft with the agreed config, then <b>Save as agreed</b>: every other page uses the agreed config (stored in this browser).</p>
+  <div style="display:flex;gap:8px;margin:8px 0"><button class="primary" id="save">Save as agreed</button><button class="sec" id="revert">Back to agreed</button><button class="sec" id="defaults">Defaults</button>
+   <button class="sec" id="dial">Compute safety dial</button><button class="sec" id="export">Copy config JSON</button></div>
+  <div class="cols"><div>
+  ${PARAMS.map(([g, ps]) => `<div class="card"><h3>${g}</h3><div class="cfg">${ps.map(([k, l, mn, mx, st, hint, imp]) => `<label>${l}<div class="row"><input type="range" data-k="${k}" min="${mn}" max="${mx}" step="${st}" value="${cfgVal(DRAFT, k)}"><span class="val" id="v_${k}">${cfgVal(DRAFT, k)}</span></div><div class="hint">${hint} <i>Impacts: ${imp}.</i></div></label>`).join("")}
+   ${g === "Guardrails" ? `<label><input type="checkbox" data-k="skipHol" ${DRAFT.skipHol ? "checked" : ""}> Open nothing by forecast in holiday weeks</label>
+     <label>Replay window starts<select data-k="replayStart">${W.filter(w => w >= D.meta.panelHxStart).map(w => `<option ${w === DRAFT.replayStart ? "selected" : ""}>${w}</option>`).join("")}</select><div class="hint">Earliest is when Galaxy's panel history starts, so closed weeks are known.</div></label>` : ""}
+   ${g === "Demand and money" ? `<label>Refill range<select data-k="demand"><option value="data" ${DRAFT.demand === "data" ? "selected" : ""}>From data: low = new-patient share of free time at open calendars (${(100 * RD.orgLow).toFixed(0)}%), high = therapist's own fill rate at open weeks (org ${(100 * RD.orgHigh).toFixed(0)}%)</option><option value="fixed" ${DRAFT.demand === "fixed" ? "selected" : ""}>Fixed range (sliders above)</option></select></label>` : ""}
+   ${g === "Pilot selection" ? `<label><input type="checkbox" data-k="pClosedNow" ${DRAFT.pClosedNow ? "checked" : ""}> Closed by head count in the last complete week</label>` : ""}
+   </div></div>`).join("")}
+  </div><div>
+   <div class="card"><h3>Agreed vs draft (replay window, panel-on weeks)</h3><table><tr><th class="l">KPI</th><th>Agreed</th><th>Draft</th><th>Change</th></tr>${kpiRows(oa, ob)}</table>
+   <p class="small sub">c in the last week: agreed ${R.cw[R.NW - 1]}, draft ${RD.cw[RD.NW - 1]}. Margin = c × √(forecast + 1).</p></div>
+   <div class="card"><h3>Safety dial (draft settings, varying the over-opened target)</h3>${dialHtml || '<p class="sub">Click <b>Compute safety dial</b> (about a second).</p>'}</div>
+   <div class="card"><h3>Pilot-eligible with the draft criteria (${eligList.length})</h3><table><tr><th class="l">Provider id</th><th>Replay weeks</th><th>Safe</th><th>Over h/wk</th><th>Blocked h</th><th>Really free</th></tr>
+   ${eligList.map(x => `<tr class="click" data-id="${x.p.id}"><td>${x.p.id}${x.p.pilot ? '<span class="tag pilot">PILOT</span>' : ""}</td><td>${x.e.ev}</td><td>${x.e.safePct.toFixed(0)}%</td><td>${x.e.overWk.toFixed(2)}</td><td>${n0(x.s.blocked)}</td><td>${n0(x.s.trueC)}</td></tr>`).join("")}</table>
+   <p class="small sub">Named pilots not eligible: ${D.providers.map((p, pi) => ({ p, e: ENGINE.eligible(RD, pi) })).filter(x => x.p.pilot && !x.e.ok).map(x => `${x.p.id} (${x.e.why.join("; ")})`).join(" · ") || "none"}.</p></div>
+  </div></div>`;
+}
+let rerunT;
+function wireConfig() {
+  document.querySelectorAll("[data-k]").forEach(el => {
+    if (el.tagName === "TR") return;
+    el.oninput = el.onchange = () => {
+      const k = el.dataset.k;
+      const v = el.type === "checkbox" ? el.checked : el.type === "range" ? +el.value : el.value;
+      setCfg(DRAFT, k, v); const lab = $(`#v_${k}`); if (lab) lab.textContent = v;
+      clearTimeout(rerunT); rerunT = setTimeout(() => { RD = ENGINE.run(D, DRAFT); dialHtml = ""; const y = scrollY; render(); scrollTo(0, y); }, 200);
+    };
+  });
+  document.querySelectorAll("tr[data-id]").forEach(tr => tr.onclick = () => location.hash = `#/provider/${tr.dataset.id}`);
+  $("#save").onclick = () => { AGREED = { ...DRAFT }; localStorage.setItem("ffhcfg", JSON.stringify(AGREED)); R = RD; ROWS = null; badge(); render(); };
+  $("#revert").onclick = () => { DRAFT = { ...AGREED }; RD = R; dialHtml = ""; render(); };
+  $("#defaults").onclick = () => { DRAFT = { ...ENGINE.DEFAULTS, kept: D.meta.newKept }; RD = ENGINE.run(D, DRAFT); dialHtml = ""; render(); };
+  $("#export").onclick = () => navigator.clipboard.writeText(JSON.stringify(DRAFT, null, 1));
+  $("#dial").onclick = () => {
+    const T = [2, 3, 4, 5, 6, 7.5, 10, 12.5, 15];
+    const rows = T.map(t => { const o = ENGINE.org(ENGINE.run(D, { ...DRAFT, target: t })); return { t, o }; });
+    dialHtml = `<table><tr><th class="l">Target</th><th>Offered</th><th>Over-opened</th><th>Over %</th><th>Safe weeks</th><th>Recovered at closed</th><th>Providers</th><th>New patients</th><th>Revenue</th></tr>
+     ${rows.map(({ t, o }) => `<tr ${t === DRAFT.target ? 'style="background:#E6FCFF"' : ""}><td class="l">${t}%</td><td>${n0(o.opened)}</td><td>${n0(o.over)}</td><td>${pc(o.over, o.opened)}</td><td>${pc(o.safeW, o.evalW)}</td><td>${n0(o.trueC)}</td><td>${o.provOpenC}</td><td>${rng(o.refLo, o.refHi)}</td><td>${usd(o.usdLo)}–${usd(o.usdHi)}</td></tr>`).join("")}</table>`;
+    render();
+  };
+}
+
+// ---------- Sessions & overbooking ----------
+function sessions() {
+  const S = D.sessions, tot = S.length.reduce((a, [, n]) => a + n, 0), mean = S.length.reduce((a, [m, n]) => a + m * n, 0) / tot;
+  const k = R.cfg.kept, o = ENGINE.org(R);
+  let ob = 0, tp = 0; D.providers.forEach((p, pi) => { for (let i = R.start; i < R.NW; i++) if (R.P[pi].capped[i]) { ob += p.ob[i]; tp += p.tpl[i]; } });
+  const sc = [1, 2].map(b => ({ b, seen: 1 - Math.pow(1 - k, b), both: b === 2 ? k * k : 0, comp: Math.min(b * k, 1 - Math.pow(1 - k, b)) }));
+  return `<h1>Sessions and overbooking: a separate look</h1>
+  <p class="sub">Every other page counts 1 booking = 1 hour and one new patient per free hour. This page shows what real session lengths, visit frequency and overbooking would change. Therapy, last 12 months.</p>
+  <div class="cols"><div class="card"><h3>Session length of completed therapy visits</h3>
+   <table><tr><th class="l">Length</th><th>Visits</th><th>Share</th></tr>${S.length.map(([m, n]) => `<tr><td class="l">${m} min</td><td>${n0(n)}</td><td>${pc(n, tot)}</td></tr>`).join("")}</table>
+   <p>Mean <b>${mean.toFixed(0)} minutes</b>, so one free hour holds about <b>${(60 / mean).toFixed(2)}</b> visits. Counting 1 booking per hour is ${mean >= 55 ? "close to reality" : "conservative"}.</p></div>
+  <div class="card"><h3>How new patients use time after joining</h3>
+   <table><tr><th class="l">Measure</th><th>Value</th></tr>
+   <tr><td class="l">Completed share of booked hours, new patients</td><td>${pc(S.kept.find(x => x[0] === "New")?.[1] ?? 0, 1)}</td></tr>
+   <tr><td class="l">Completed share of booked hours, established</td><td>${pc(S.kept.find(x => x[0] === "Established")?.[1] ?? 0, 1)}</td></tr>
+   <tr><td class="l">Bookings a week in the 8 weeks after a first visit</td><td>${S.newFreqBooked.toFixed(2)}</td></tr>
+   <tr><td class="l">Completed visits a week in those 8 weeks</td><td>${S.newFreqCompleted.toFixed(2)}</td></tr>
+   <tr><td class="l">New patients measured</td><td>${n0(S.newPatients)}</td></tr></table>
+   <p class="small sub">A new patient who completes a first visit keeps booking about ${S.newFreqBooked.toFixed(2)} hours a week afterwards. Every hour the forecast recovers today also commits time in later weeks; the forecast sees that time as booked when it happens, so it opens less later.</p></div></div>
+  <div class="card"><h3>Overbooking a recovered hour</h3>
+   <p>Booking two new patients into one recovered hour, at ${(100 * k).toFixed(0)}% kept:</p>
+   <table><tr><th class="l">Bookings per recovered hour</th><th>Chance at least one comes</th><th>Chance both come (one waits or is moved)</th><th>Recovered hours (window)</th><th>Completed visits (high refill)</th><th>Revenue (high)</th></tr>
+   ${sc.map(x => `<tr><td class="l">${x.b}</td><td>${pc(x.seen, 1)}</td><td>${x.b === 2 ? pc(x.both, 1) : "–"}</td><td>${n0(o.trueC)}</td><td>${n0(o.refHi * (x.b === 1 ? k : x.seen))}</td><td>${usd(o.refHi * (x.b === 1 ? k : x.seen) * R.cfg.dollars)}</td></tr>`).join("")}</table>
+   <p class="small sub">Today overbooked hours are ${pc(ob, tp)} of panel-on template time. Overbooking raises completed visits but ${pc(sc[1].both, 1)} of doubled hours would have two patients arrive; that is a clinical and scheduling decision, not part of the forecast rule.</p></div>`;
+}
+
+// ---------- Definitions ----------
+function definitions() {
+  const c = R.cfg, m = D.meta;
+  return `<h1>Definitions and assumptions</h1>
+  <div class="cols"><div>
+  <div class="card"><h3>Today's rule in Galaxy (head count)</h3><ul>
+   <li><b>Who is Active.</b> A patient is added to the therapist's panel right after a booking when the appointment is active or completed and within the cutoff window. A nightly check at 06:00 re-checks every panel: patients with a qualifying appointment within the window are activated, the rest inactivated. Therapy default cutoff: 45 days either side.</li>
+   <li><b>The check.</b> Only New and Establish visits, behind feature flag EHR-19243. Galaxy counts distinct Active patients. At count ≥ threshold a patient not already Active is blocked, unless the therapist's allow-at-threshold setting is on or an admin overrides. Threshold ≤ 0 means no limit. Follow-ups are never checked.</li>
+   <li><b>Settings.</b> Per provider, falling back to the system level.</li>
+   <li><b>No record of blocked attempts.</b> A blocked booking is rejected without a durable log, so demand at closed calendars is estimated, not measured.</li></ul></div>
+  <div class="card"><h3>The checked-out cap (a comparison)</h3>
+   <p>The same head-count cap and threshold, but a patient counts toward it only once the provider has seen them (a checked-out visit with that provider before the Monday). Patients who are only booked do not count. A calendar the head count closes but this cap leaves open is <b>unblocked by the checked-out cap</b>. One that stays closed because seen patients alone reach the threshold <b>needs the new rule</b>. The Cap methods page lists both groups.</p></div>
+  <div class="card"><h3>The forecast free therapy hours rule (the proposal)</h3>
+   <pre style="white-space:pre-wrap;font-size:13px">share    = Σ ${c.decay}^k × free_k ÷ Σ ${c.decay}^k × template_k      (last ${c.hist} weeks, k = 0 newest)
+forecast = next week's template × ${c.tf} × share
+margin   = c × √(forecast + 1), c re-fit every week on the last ${c.refit} weeks so over-opened ≤ ${c.target}% of offered
+offer    = floor(forecast − margin) bookings, 1 booking = 1 hour
+live     = on the real calendar, also capped at the whole free hours on it
+guardrails: no offer with under ${c.minHist} weeks of history, in short weeks (template under ${c.shortPct}% of usual)${c.skipHol ? " or holiday weeks" : ""}</pre>
+   <p>The forecast rule replaces the head count for New and Establish bookings. It only decides how many new-patient bookings a calendar may take in a week; it never moves a booking and never double-books.</p></div>
+  <div class="card"><h3>Pilot selection</h3><p>Eligible when the panel is on, the forecast was evaluated ≥ ${c.pMinWeeks} weeks in the window and ≥ ${c.pMinRecent} of the last 16, safe in ≥ ${c.pSafe}% of weeks, over-opened ≤ ${c.pMaxOver} h a week, offered something in ≥ ${c.pOpenWeeks} of the last 4 weeks${c.pClosedNow ? ", and closed by head count in the last complete week" : ""}. Named pilots (provider ids ${m.pilotIds.join(", ")}) are labelled whatever the criteria say.</p></div>
+  </div><div>
+  <div class="card"><h3>Measures</h3><ul>
+   <li><b>Template hours</b>: bookable template time after leave, per provider-day (silver.historic_fill_rate_in_schedule). Hours = 20-minute slots ÷ 3.</li>
+   <li><b>Free hours</b>: template time with no booking left at the end of the week (UnfilledSlots). <b>Whole free hours</b>: each day's free time rounded down, summed; one new-patient booking needs one.</li>
+   <li><b>Completed</b>: checked out. <b>Lost</b>: no-show, provider no-show, or a cancel or reschedule under 24 h. Early changes and staff cancellations give the time back and become free.</li>
+   <li><b>Closed by head count</b>: panel enabled, threshold > 0 and Active rows ≥ threshold on the Monday. <b>Blocked hours</b>: whole free hours in closed weeks.</li>
+   <li><b>Seen (checked-out) count</b>: Active rows whose patient has a checked-out visit with the provider before the Monday.</li>
+   <li><b>Over-opened</b>: bookings the forecast offered beyond the whole hours that stayed free. <b>Safe week</b>: nothing over-opened. <b>Recovered</b>: offered and really free, at closed calendars.</li>
+   <li><b>Held back</b>: new-patient hours booked at calendars open today above the forecast's offer: the cost of making the forecast the only rule (upper bound).</li>
+   <li><b>Bookings offered (all calendars)</b>: the forecast's offers at every panel-on calendar-week. <b>Bookings offered at closed calendars</b>: the part of those at calendars the head count had closed. The second is always the smaller number.</li></ul></div>
+  <div class="card"><h3>Clinics and out-of-schedule visits</h3><ul>
+   <li><b>Clinic</b>: the clinic of the day's template. A provider's clinics are those with template time or visits in the last 13 complete weeks. The cap is per provider, so closed or open status, head counts and the forecast do not split by clinic; calendars, hours and visits do.</li>
+   <li><b>Out of schedule</b>: a visit on a day when the provider had no template hours (silver fill-rate appointments with no matching provider-day). It keeps the clinic of the appointment.</li>
+   <li><b>Booked</b>: visits that held the time (kept, no-show, or changed within 24 h). <b>Completed</b>: checked out.</li></ul></div>
+  <div class="card"><h3>Demand, completed visits and money (estimates)</h3><ul>
+   <li><b>Refill low</b> = new-patient booked hours ÷ (new-patient hours + free hours) at calendars open under today's rule in the window: ${(100 * R.orgLow).toFixed(0)}%.</li>
+   <li><b>Refill high</b> = the therapist's own filled ÷ template hours in weeks open under today's rule (org ${(100 * R.orgHigh).toFixed(0)}%, used when a therapist has under 20 open-week hours).</li>
+   <li><b>Completed</b> = refilled bookings × ${(100 * c.kept).toFixed(0)}% (new therapy patients' completed share of booked hours; data ${(100 * m.newKept).toFixed(1)}%). <b>Revenue</b> = completed × $${c.dollars}.</li>
+   <li>Only recovered hours count: over-opened bookings take time a panel patient would have used, so they add no revenue.</li></ul></div>
+  <div class="card"><h3>Data and reconstruction</h3><ul>
+   <li>Lakehouse staging (synced from production), data through ${fdy(m.dataThrough)}; last complete week ${fd(m.lastWeek)}; nightly cap table from ${fd(m.nightStart)}.</li>
+   <li><b>Head counts</b>: the nightly table where it has the Monday; earlier Mondays are rebuilt from Galaxy's panel history (from ${fd(m.panelHxStart)}) plus each therapist's mean gap to the nightly table, because the rebuild runs a few rows low. Weeks near the threshold are the least certain.</li>
+   <li><b>Threshold and panel start</b>: user-level IsPanelEnabled_Therapy and Threshold_Therapy settings and their history; panel start is when the therapist's own setting was created.</li>
+   <li><b>Replay</b>: forecasts use the final template of the week; the live-calendar cap only applies to next week. Calendars show one square per hour; an hour is coloured by what used most of it.</li>
+   <li>Only aggregates leave the lakehouse: no patient ids and no provider names are in this app.</li></ul></div>
+  </div></div>`;
+}
+
+// ---------- routing ----------
+function render() {
+  const h = location.hash || "#/overview", [, page, arg] = h.split("/");
+  document.querySelectorAll("nav a").forEach(a => a.classList.toggle("on", a.getAttribute("href") === `#/${page}` || (page === "provider" && a.getAttribute("href") === "#/providers")));
+  const el = $("#app");
+  if (page === "providers") { el.innerHTML = providers(); wireProviders(); }
+  else if (page === "methods") { el.innerHTML = methods(); wireMethods(); }
+  else if (page === "provider") { el.innerHTML = provider(arg); document.querySelectorAll(".steps button").forEach(b => b.onclick = () => { step = +b.dataset.s; const y = scrollY; render(); scrollTo(0, y); }); }
+  else if (page === "config") { el.innerHTML = config(); wireConfig(); }
+  else if (page === "sessions") el.innerHTML = sessions();
+  else if (page === "definitions") el.innerHTML = definitions();
+  else el.innerHTML = overview();
+}
+window.addEventListener("hashchange", () => { render(); if (!location.hash.startsWith("#/config")) scrollTo(0, 0); });
+fetch("data.json").then(r => r.json()).then(d => { D = d; AGREED = loadAgreed(); R = ENGINE.run(D, AGREED); badge(); render(); });
