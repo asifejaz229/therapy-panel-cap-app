@@ -62,3 +62,14 @@ pre{background:#F4F5F7;padding:8px 10px;border-radius:4px;white-space:pre-wrap;f
 .cfgline{font-size:12px;color:var(--sub);margin:2px 0 10px}
 .lc{width:100%;height:auto;display:block}.lc text{font-size:11px;font-family:"Segoe UI",system-ui,sans-serif}
 .sw.ln{height:3px;border:none;border-radius:2px;width:18px;vertical-align:middle}
+
+.lc2{margin-top:4px}.lc2-top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px}
+.lc2-leg{display:flex;flex-wrap:wrap;gap:6px}
+.lc2-leg button{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--line);background:#fff;border-radius:14px;padding:3px 11px 3px 9px;font:inherit;font-size:12px;cursor:pointer;color:var(--ink);line-height:1.4}
+.lc2-leg button:hover{border-color:#A5ADBA}.lc2-leg button i{display:inline-block;width:16px;height:3px;border-radius:2px;flex:none}.lc2-leg button i.bar{height:10px;width:10px;border-radius:2px}
+.lc2-leg button.off{opacity:.45;text-decoration:line-through}
+.tbtn{font:inherit;font-size:12px;border:1px solid var(--line);background:#fff;border-radius:4px;padding:3px 10px;cursor:pointer;color:var(--ink)}.tbtn:hover{background:var(--bg)}
+.lc2-plot{position:relative;min-height:60px}.lc2-plot svg{display:block;max-width:100%}.lc2-plot svg .ax{font-size:12px;fill:#5E6C84;font-family:"Segoe UI",system-ui,sans-serif}
+.lc2-tip{position:absolute;display:none;pointer-events:none;background:#fff;border:1px solid var(--line);box-shadow:0 6px 18px rgba(9,30,66,.2);border-radius:6px;padding:8px 11px;font-size:12px;min-width:190px;z-index:5;line-height:1.5}
+.lc2-tip .th{font-weight:700;margin-bottom:3px}.lc2-tip .r{display:flex;justify-content:space-between;gap:16px;white-space:nowrap}.lc2-tip .r i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:7px}.lc2-tip .tot{border-top:1px solid var(--line);margin-top:3px;padding-top:3px}
+.lc2-tbl{max-height:260px;overflow:auto;margin-top:8px}.lc2-tbl table{font-size:12px}
