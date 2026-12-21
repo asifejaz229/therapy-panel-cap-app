@@ -48,20 +48,25 @@ function weeklyChart(rows, { h = 220, keys, colors, labels, line }) {
   return s + `</svg><div class="legend">${labels.map((l, j) => `<span><i class="sw" style="background:${colors[j]};border-color:${colors[j]}"></i>${l}</span>`).join("")}</div>`;
 }
 
-// ---------- KPI strip: capacity to dollars, with percentages (overview = all panel-on providers, provider page = one provider) ----------
-function kpiStrip(s, scope) {
-  const k = R.cfg.kept, d = R.cfg.dollars, rf = s.trueC ? [100 * s.refLo / s.trueC, 100 * s.refHi / s.trueC] : [0, 0];
+// ---------- KPI strip: two rows of five. Row 1 = capacity to blocked hours; row 2 = what the forecast would recover (overview = all providers, provider page = one provider) ----------
+function kpiStrip(s, scope, o = {}) {
+  const k = R.cfg.kept, d = R.cfg.dollars, months = Math.max(0.01, o.months || 1);
   const c = (cls, v, l, p) => `<div class="kpi ${cls}"><div class="v">${v}</div><div class="l">${l}</div><div class="pct">${p}</div></div>`;
-  return `<div class="kpis kpis9">
+  const okRate = s.openC ? 100 * s.trueC / s.openC : null;
+  const rate = okRate == null ? "–" : `<span class="ok">${okRate.toFixed(1)}% correct</span> · <span class="err">${(100 - okRate).toFixed(1)}% error rate: ${n0(s.overC)} over-opened hours</span>`;
+  return `<div class="kpis kpis5">
    ${c("", n0(s.tpl) + " h", "Total capacity: template hours", scope)}
    ${c("", n0(s.filled) + " h", "Booked hours", `${pc(s.filled, s.tpl)} of capacity · ${n0(s.bk)} visits`)}
    ${c("green", n0(s.used) + " h", "Completed hours (checked out)", `${pc(s.used, s.tpl)} of capacity · ${pc(s.used, s.filled)} of booked · ${n0(s.nc)} visits`)}
    ${c("", n0(s.free) + " h", "Unfilled hours", `${pc(s.free, s.tpl)} of capacity`)}
-   ${c("red", n0(s.freeBlocked) + " h", "Unfilled and blocked by the head count", `${pc(s.freeBlocked, s.free)} of unfilled · ${n0(s.blocked)} whole hours`)}
-   ${c("hl", n0(s.openC), "Bookings the forecast offers at blocked calendars", `${pc(s.openC, s.blocked)} of blocked whole hours · ${n0(s.trueC)} really free (${pc(s.trueC, s.openC)})`)}
-   ${c("hl", rng(s.refLo, s.refHi), "Estimated new-patient bookings", `refill ${rf[0].toFixed(0)}–${rf[1].toFixed(0)}% of the really free hours`)}
-   ${c("hl", rng(s.compLo, s.compHi), "Estimated completed visits (conversion)", `${(100 * k).toFixed(0)}% of booked hours complete`)}
-   ${c("green", `${usd(s.usdLo)}–${usd(s.usdHi)}`, "Estimated dollars gained", `$${d} per completed visit · +${pc(s.compLo, s.nc)} to +${pc(s.compHi, s.nc)} on completed visits`)}
+   ${c("red", n0(s.blocked) + " h", "Unfilled and blocked by the head count", `${n0(s.freeBlocked)} h including partial free time (${pc(s.freeBlocked, s.free)} of unfilled)`)}
+  </div>
+  <div class="kpis kpis5">
+   ${c("hl", n0(s.openC), `Bookings the forecast would have offered at those calendars${o.weeks != null ? ", " + n0(o.weeks) + " weeks" + (o.provs != null ? " at " + o.provs + " therapists" : "") : ""}`, `${pc(s.openC, s.blocked)} of the blocked hours`)}
+   ${c("green", n0(s.trueC), "Of those, hours that really stayed free. The rest would have competed with panel patients", rate)}
+   ${c("hl", rng(s.refLo, s.refHi), "New-patient bookings that would have filled them (estimated range)", `refill ${s.trueC ? (100 * s.refLo / s.trueC).toFixed(0) : 0}–${s.trueC ? (100 * s.refHi / s.trueC).toFixed(0) : 0}% of the really free hours`)}
+   ${c("hl", rng(s.compLo, s.compHi), `Completed visits at ${(100 * k).toFixed(0)}% kept`, `conversion: ${(100 * k).toFixed(0)}% of booked hours complete`)}
+   ${c("green", `${usd(s.usdLo)}–${usd(s.usdHi)}`, `Revenue at $${d} per completed visit (${usd(s.usdLo / months)}–${usd(s.usdHi / months)} a month)`, `+${pc(s.compLo, s.nc)} to +${pc(s.compHi, s.nc)} on completed visits`)}
   </div>`;
 }
 
@@ -81,15 +86,7 @@ function overview() {
   <p class="sub">Replay window ${fdy(W[R.start])} to ${fdy(addDays(D.meta.lastWeek, 6))} (${o.weeksInWindow} weeks, ${o.providers} therapists with the panel cap on).
   1 booking = 1 hour. Lakehouse staging data, synced from production.</p>
   <h2>Capacity to dollars (replay window)</h2>
-  ${kpiStrip(o, `${o.providers} providers with the cap on or evaluated`)}
-  <div class="kpis">
-   <div class="kpi red"><div class="v">${n0(o.blocked)} h</div><div class="l">Whole free hours at calendars closed by today's head count (${n0(o.closedWeeks)} calendar-weeks)</div></div>
-   <div class="kpi hl"><div class="v">${n0(o.openC)}</div><div class="l">Bookings the forecast would have offered at those calendars, ${n0(o.openWC)} weeks at ${o.provOpenC} therapists</div></div>
-   <div class="kpi green"><div class="v">${n0(o.trueC)}</div><div class="l">Of those, hours that really stayed free (${pc(o.trueC, o.openC)}). The rest, ${n0(o.overC)}, would have competed with panel patients.</div></div>
-   <div class="kpi hl"><div class="v">${rng(o.refLo, o.refHi)}</div><div class="l">New-patient bookings that would have filled them (estimated range)</div></div>
-   <div class="kpi hl"><div class="v">${rng(o.compLo, o.compHi)}</div><div class="l">Completed visits at ${(100 * R.cfg.kept).toFixed(0)}% kept</div></div>
-   <div class="kpi green"><div class="v">${usd(o.usdLo)}–${usd(o.usdHi)}</div><div class="l">Revenue at $${R.cfg.dollars} per completed visit (${usd(o.usdLo / months)}–${usd(o.usdHi / months)} a month)</div></div>
-  </div>
+  ${kpiStrip(o, `${o.providers} providers with the cap on or evaluated`, { months, weeks: o.openWC, provs: o.provOpenC })}
   <div class="cols">
    <div class="card"><h3>Weekly: free hours blocked by head count, and what the forecast recovers</h3>
     ${weeklyChart(rows, { keys: ["trueC", "rest"], colors: ["#00A3BF", "#FFBDAD"], labels: ["Recovered by the forecast (really free)", "Still blocked (the forecast kept it back)"], line: null })}
@@ -341,15 +338,7 @@ function provider(id) {
   ${e.ok ? "" : `· <span class="small">not pilot-eligible: ${e.why.join("; ")}</span>`}</p>
   ${mbox}
   <h2>Since the panel started (${fd(W[from])} to ${fd(addDays(D.meta.lastWeek, 6))}, ${NW - from} weeks)</h2>
-  ${kpiStrip(s, `${n1(s.tpl / Math.max(1, s.weeks))} h a working week`)}
-  <div class="kpis">
-   <div class="kpi"><div class="v">${n0(s.tpl)} h</div><div class="l">Template hours (${n1(s.tpl / Math.max(1, s.weeks))} a working week)</div></div>
-   <div class="kpi"><div class="v">${n0(s.nc)} / ${n0(s.nl)}</div><div class="l">Completed / lost appointments (lost = no-show or change under 24 h, ${n0(s.lost)} h)</div></div>
-   <div class="kpi red"><div class="v">${n0(s.blocked)} h</div><div class="l">Free hours blocked by head count, ${s.closedWeeks} of ${s.capWeeks} weeks closed</div></div>
-   <div class="kpi hl"><div class="v">${n0(s.openC)}</div><div class="l">The forecast offers at those weeks: ${n0(s.trueC)} really free, ${n0(s.overC)} over-opened</div></div>
-   <div class="kpi hl"><div class="v">${rng(s.refLo, s.refHi, n1)}</div><div class="l">New-patient bookings (refill ${(100 * lo).toFixed(0)}–${(100 * hi).toFixed(0)}%), ${rng(s.compLo, s.compHi, n1)} completed</div></div>
-   <div class="kpi green"><div class="v">${usd(s.usdLo)}–${usd(s.usdHi)}</div><div class="l">Revenue at $${R.cfg.dollars} per completed visit</div></div>
-  </div>
+  ${kpiStrip(s, `${n1(s.tpl / Math.max(1, s.weeks))} h a working week`, { months: (NW - from) / 4.345, weeks: s.openWC })}
   <div class="cols"><div class="card"><h3>Three rules over the same weeks</h3>
    <table><tr><th class="l">Rule</th><th>Weeks new patients could book</th><th>Hours offered</th><th>Blocked hours recovered</th><th>Limit on intake</th></tr>
    <tr><td class="l">Today's head count</td><td>${hcOpenW} of ${s.capWeeks}</td><td>${n0(hcHours)}</td><td>0</td><td class="l">none while open, nothing while closed</td></tr>
