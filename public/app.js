@@ -19,10 +19,9 @@ function loadAgreed() {
   try { return { ...ENGINE.DEFAULTS, kept: D.meta.newKept, ...JSON.parse(localStorage.getItem("ffhcfg") || localStorage.getItem("v3cfg") || "{}") }; }
   catch { return { ...ENGINE.DEFAULTS, kept: D.meta.newKept }; }
 }
-function badge() {
+function cfgLine() {
   const c = R.cfg;
-  $("#cfgBadge").innerHTML = `Agreed config: over-opened target <b>${c.target}%</b> · decay ${c.decay} · template ×${c.tf} · window from ${fd(R.D.meta.weeks[R.start])} · ` +
-    `data through ${fd(D.meta.dataThrough)}`;
+  return `<p class="cfgline">Agreed config: over-opened target <b>${c.target}%</b> · decay ${c.decay} · template ×${c.tf} · window from ${fd(R.D.meta.weeks[R.start])} · data through ${fd(D.meta.dataThrough)}</p>`;
 }
 
 // ---------- shared pieces ----------
@@ -70,6 +69,93 @@ function kpiStrip(s, scope, o = {}) {
   </div>`;
 }
 
+// ---------- Line charts: real vs predicted free hours, error, over-opened ----------
+// series: [{ name, color, values (null = gap), dash }]; ref = { value, label } draws a dashed reference line; zero draws a zero line.
+function lineChart({ x, series, h = 250, yFmt = n0, zero = false, min0 = false, ref = null, xLabels = 10 }) {
+  const vals = series.flatMap(s => s.values).filter(v => v != null && isFinite(v));
+  if (!vals.length) return '<p class="sub small">Not enough weeks with a forecast.</p>';
+  const Wd = 920, pl = 56, pr = 16, pt = 12, pb = 30, w = Wd - pl - pr, ht = h - pt - pb;
+  let lo = Math.min(...vals, ref ? ref.value : Infinity, zero ? 0 : Infinity), hi = Math.max(...vals, ref ? ref.value : -Infinity, zero ? 0 : -Infinity);
+  if (min0) lo = Math.min(0, lo);
+  const span = (hi - lo) || 1; hi += span * 0.08; if (!min0) lo -= span * 0.08;
+  const sx = i => pl + (x.length === 1 ? w / 2 : w * i / (x.length - 1)), sy = v => pt + ht * (1 - (v - lo) / (hi - lo));
+  let s = `<svg class="lc" viewBox="0 0 ${Wd} ${h}" role="img">`;
+  for (let t = 0; t <= 4; t++) { const v = lo + (hi - lo) * t / 4; s += `<line x1="${pl}" x2="${Wd - pr}" y1="${sy(v)}" y2="${sy(v)}" stroke="#EBECF0"/><text x="${pl - 6}" y="${sy(v) + 4}" text-anchor="end" fill="#5E6C84">${yFmt(v)}</text>`; }
+  if (zero) s += `<line x1="${pl}" x2="${Wd - pr}" y1="${sy(0)}" y2="${sy(0)}" stroke="#97A0AF" stroke-width="1.5"/>`;
+  if (ref) s += `<line x1="${pl}" x2="${Wd - pr}" y1="${sy(ref.value)}" y2="${sy(ref.value)}" stroke="#DE350B" stroke-dasharray="6 4"/><text x="${Wd - pr}" y="${sy(ref.value) - 4}" text-anchor="end" fill="#DE350B">${ref.label}</text>`;
+  const every = Math.max(1, Math.ceil(x.length / xLabels));
+  x.forEach((l, i) => { if (i % every === 0) s += `<text x="${sx(i)}" y="${h - 9}" text-anchor="middle" fill="#5E6C84">${l}</text>`; });
+  series.forEach(se => {
+    let d = "", pen = false;
+    se.values.forEach((v, i) => { if (v == null || !isFinite(v)) { pen = false; return; } d += `${pen ? "L" : "M"}${sx(i).toFixed(1)} ${sy(v).toFixed(1)} `; pen = true; });
+    s += `<path d="${d}" fill="none" stroke="${se.color}" stroke-width="2" ${se.dash ? 'stroke-dasharray="5 4"' : ""} stroke-linejoin="round"/>`;
+    se.values.forEach((v, i) => { if (v != null && isFinite(v)) s += `<circle cx="${sx(i).toFixed(1)}" cy="${sy(v).toFixed(1)}" r="${x.length > 40 ? 2 : 3}" fill="${se.color}"><title>${x[i]}: ${se.name} ${yFmt(v)}</title></circle>`; });
+  });
+  s += "</svg>";
+  return s + `<ul class="legend">${series.map(se => `<li><i class="sw ln" style="background:${se.color}"></i>${se.name}</li>`).join("")}</ul>`;
+}
+const monthLabel = m => new Date(m + "-15T12:00:00Z").toLocaleDateString("en-US", { month: "short", year: "numeric", timeZone: "UTC" });
+
+// All providers, replay window: only provider-weeks where the forecast made a prediction (holiday, short and new-calendar weeks are skipped by the guardrails).
+function accuracy() {
+  const W = D.meta.weeks, wk = [];
+  for (let i = R.start; i < R.NW; i++) {
+    const r = { w: W[i], n: 0, act: 0, fc: 0, whole: 0, open: 0, over: 0, tpl: 0, ae: 0 };
+    D.providers.forEach((p, pi) => { const q = R.P[pi]; if (q.fc[i] == null) return; r.n++; r.act += p.free[i]; r.fc += q.fc[i]; r.whole += p.fw[i]; r.open += q.open[i]; r.over += q.over[i]; r.tpl += p.tpl[i]; r.ae += Math.abs(q.fc[i] - p.free[i]); });
+    wk.push(r);
+  }
+  const mo = {}; wk.forEach(r => { const m = r.w.slice(0, 7), t = mo[m] || (mo[m] = { n: 0, act: 0, fc: 0, whole: 0, open: 0, over: 0, tpl: 0, ae: 0 }); Object.keys(t).forEach(k => t[k] += r[k]); });
+  const ms = Object.keys(mo).sort(), M = k => ms.map(m => mo[m].n ? k(mo[m]) : null);
+  const T = wk.reduce((a, r) => { Object.keys(r).forEach(k => { if (k !== "w") a[k] = (a[k] || 0) + r[k]; }); return a; }, {});
+  const lab = wk.map(r => fd(r.w)), nz = f => wk.map(r => r.n ? f(r) : null);
+  const drift = 100 * (T.fc - T.act) / Math.max(1, T.tpl);
+  return `<h2>Real vs predicted free hours</h2>
+  <p class="sub">Every chart uses the same provider-weeks: the ones where the forecast made a prediction (${n0(T.n)} provider-weeks; holiday, short-week and new-calendar weeks are skipped by the guardrails).
+   Over the replay window the forecast ran <b>${Math.abs(drift).toFixed(1)}%</b> of template hours ${drift >= 0 ? "above" : "below"} the real free hours, and missed by <b>${(T.ae / Math.max(1, T.n)).toFixed(2)} h</b> per provider-week on average.</p>
+  <div class="card"><h3>Free hours each week, all providers: real vs predicted</h3>
+   <p class="small sub">Real free hours are the hours left unbooked at week end. The forecast is made on Monday from the previous ${R.cfg.hist} weeks. The lower lines show what the rule then offers: bookings after the safety margin, against the whole hours that really stayed free.</p>
+   ${lineChart({ x: lab, min0: true, series: [
+     { name: "Real free hours", color: "#172B4D", values: nz(r => r.act) },
+     { name: "Predicted free hours", color: "#00A3BF", values: nz(r => r.fc), dash: true },
+     { name: "Whole hours that really stayed free", color: "#36B37E", values: nz(r => r.whole) },
+     { name: "Bookings offered (after margin)", color: "#FF991F", values: nz(r => r.open) }] })}</div>
+  <div class="cols">
+   <div class="card"><h3>Forecast bias by month</h3><p class="small sub">Predicted minus real free hours, as a % of template hours. Zero is perfect; below zero hides free time.</p>
+    ${lineChart({ x: ms.map(monthLabel), zero: true, yFmt: v => v.toFixed(1) + "%", xLabels: 12, series: [{ name: "Predicted − real, % of template", color: "#6554C0", values: M(t => 100 * (t.fc - t.act) / Math.max(1, t.tpl)) }] })}</div>
+   <div class="card"><h3>Average miss by month</h3><p class="small sub">Average of |predicted − real| free hours per provider-week. Lower is better.</p>
+    ${lineChart({ x: ms.map(monthLabel), min0: true, yFmt: v => v.toFixed(1) + " h", xLabels: 12, series: [{ name: "Average miss, hours per provider-week", color: "#DE350B", values: M(t => t.ae / t.n) }] })}</div>
+  </div>
+  <div class="cols">
+   <div class="card"><h3>Over-opened share by month</h3><p class="small sub">Share of offered bookings that were not really free by week end. The margin is re-fitted every week to hold the target.</p>
+    ${lineChart({ x: ms.map(monthLabel), min0: true, yFmt: v => v.toFixed(1) + "%", xLabels: 12, ref: { value: R.cfg.target, label: `target ${R.cfg.target}%` }, series: [{ name: "Over-opened, % of offered", color: "#DE350B", values: M(t => t.open ? 100 * t.over / t.open : null) }] })}</div>
+   <div class="card"><h3>How much of the free time the rule opens</h3><p class="small sub">Bookings offered as a % of the whole hours that really stayed free: the price of the safety margin.</p>
+    ${lineChart({ x: ms.map(monthLabel), min0: true, yFmt: v => v.toFixed(0) + "%", xLabels: 12, series: [{ name: "Offered, % of whole free hours", color: "#FF991F", values: M(t => t.whole ? 100 * t.open / t.whole : null) }] })}</div>
+  </div>`;
+}
+
+// One provider, weeks since the panel started.
+function providerCharts(p, q, from) {
+  const W = D.meta.weeks, ix = []; for (let i = from; i < R.NW; i++) ix.push(i);
+  const lab = ix.map(i => fd(W[i])), g = (f) => ix.map(i => q.fc[i] == null ? null : f(i));
+  const err = g(i => q.fc[i] - p.free[i]), valid = err.filter(v => v != null);
+  const mean = valid.length ? valid.reduce((a, b) => a + b, 0) / valid.length : 0, mae = valid.length ? valid.reduce((a, b) => a + Math.abs(b), 0) / valid.length : 0;
+  return `<h2>Real vs predicted free hours</h2>
+  <p class="sub">${valid.length} of ${ix.length} weeks had a prediction (the others are guardrail weeks: holiday, short week or too little history).
+   ${valid.length ? `On average the forecast was ${mean >= 0 ? "+" : ""}${mean.toFixed(1)} h from the real free hours and missed by ${mae.toFixed(1)} h a week.` : ""}</p>
+  <div class="cols">
+   <div class="card"><h3>Free hours each week: real vs predicted</h3>
+    ${lineChart({ x: lab, min0: true, series: [
+      { name: "Real free hours", color: "#172B4D", values: ix.map(i => p.free[i]) },
+      { name: "Predicted free hours", color: "#00A3BF", values: g(i => q.fc[i]), dash: true },
+      { name: "Whole hours that really stayed free", color: "#36B37E", values: ix.map(i => p.fw[i]) },
+      { name: "Bookings offered (after margin)", color: "#FF991F", values: g(i => q.open[i]) }] })}</div>
+   <div class="card"><h3>Error each week</h3><p class="small sub">Predicted minus real free hours (above zero = predicted more than stayed free), and offered bookings that were not really free.</p>
+    ${lineChart({ x: lab, zero: true, yFmt: v => v.toFixed(0) + " h", series: [
+      { name: "Predicted − real free hours", color: "#6554C0", values: err },
+      { name: "Over-opened bookings", color: "#DE350B", values: g(i => q.over[i]) }] })}</div>
+  </div>`;
+}
+
 // ---------- Overview ----------
 function overview() {
   const o = ENGINE.org(R), W = D.meta.weeks, months = o.weeksInWindow / 4.345;
@@ -79,42 +165,17 @@ function overview() {
     D.providers.forEach((p, pi) => { const q = R.P[pi]; if (q.closed[i]) { r.blocked += p.fw[i]; r.trueC += Math.min(q.open[i], p.fw[i]); r.overC += q.over[i]; } });
     r.rest = Math.max(0, r.blocked - r.trueC); rows.push(r);
   }
-  let nOpen = 0, nOpenClosed = 0, nCal = 0, nCalClosed = 0;
-  D.providers.forEach((p, pi) => { const q = R.P[pi]; if (!p.now.en) return; if (q.next.open > 0) { nOpen += q.next.open; nCal++; if (q.closed[R.NW - 1]) { nOpenClosed += q.next.open; nCalClosed++; } } });
-  const hol = D.meta.holidays[D.meta.nextWeek];
   return `<h1>Opening blocked therapy hours with forecast free therapy hours</h1>
   <p class="sub">Replay window ${fdy(W[R.start])} to ${fdy(addDays(D.meta.lastWeek, 6))} (${o.weeksInWindow} weeks, ${o.providers} therapists with the panel cap on).
   1 booking = 1 hour. Lakehouse staging data, synced from production.</p>
   <h2>Capacity to dollars (replay window)</h2>
   ${kpiStrip(o, `${o.providers} providers with the cap on or evaluated`, { months, weeks: o.openWC, provs: o.provOpenC })}
-  <div class="cols">
+  <div>
    <div class="card"><h3>Weekly: free hours blocked by head count, and what the forecast recovers</h3>
     ${weeklyChart(rows, { keys: ["trueC", "rest"], colors: ["#00A3BF", "#FFBDAD"], labels: ["Recovered by the forecast (really free)", "Still blocked (the forecast kept it back)"], line: null })}
     <p class="small sub">Over-opened bookings at closed calendars (not shown as bars): ${n0(o.overC)} in the window.</p></div>
-   <div class="card"><h3>How safe the forecast is (all panel-on therapist-weeks)</h3>
-    <table><tr><td class="l">Therapist-weeks the forecast evaluated</td><td>${n0(o.evalW)}</td></tr>
-    <tr><td class="l">Bookings offered, all panel-on calendars</td><td>${n0(o.opened)}</td></tr>
-    <tr><td class="l">Offered but not really free (over-opened)</td><td>${n0(o.over)} (${pc(o.over, o.opened)})</td></tr>
-    <tr><td class="l">Safe weeks (nothing over-opened)</td><td>${pc(o.safeW, o.evalW)}</td></tr>
-    <tr><td class="l">Safe when it opened</td><td>${pc(o.openW - countOverWeeks(), o.openW)}</td></tr>
-    <tr><td class="l">Panel patients at risk at closed calendars (over-opened bookings)</td><td>${n0(o.overC)}</td></tr>
-    <tr><td class="l">New-patient hours at calendars open today that the forecast would have held back</td><td>${n0(o.heldBack)}</td></tr>
-    <tr><td class="l">Pilot-eligible therapists (Config page criteria)</td><td>${o.eligible}</td></tr></table>
-    <p class="small sub">An over-opened booking is a new patient in an hour a panel patient later wanted. It is an upper bound on harm: nobody is double-booked, the panel patient books another hour.</p></div>
   </div>
-  <div class="cols">
-   <div class="card"><h3>Next week (${fd(D.meta.nextWeek)}) on the live calendar</h3>
-    ${hol ? `<div class="box warn">${hol} week: the holiday guardrail opens nothing by forecast. Turn it off on the Config page to preview.</div>` : ""}
-    <p>The forecast offers <b>${n0(nOpen)}</b> bookings at <b>${nCal}</b> panel-on calendars, of which <b>${n0(nOpenClosed)}</b> at <b>${nCalClosed}</b> calendars closed by head count now.
-    The live calendar caps each offer at the whole free hours already on it.</p></div>
-   <div class="card"><h3>How to read a provider</h3><ol>
-    <li><b>What really happened</b>: every hour of the template, coloured by its outcome.</li>
-    <li><b>Today's head count</b>: Active panel rows vs threshold. Closed calendars hide their free hours.</li>
-    <li><b>Checked-out cap</b>: only patients the provider has seen count. A comparison, not the proposal. <a href="#/methods">See which providers it opens</a>.</li>
-    <li><b>Forecast free therapy hours</b>: on Monday, forecast the hours that will stay free, keep a margin back, offer the rest as whole bookings.</li></ol>
-    <p><a href="#/providers">Open the provider list</a> and click a provider, or see <a href="#/methods">which cap method opens which providers</a>.</p></div>
-  </div>`;
-  function countOverWeeks() { let n = 0; D.providers.forEach((p, pi) => { const q = R.P[pi]; for (let i = R.start; i < R.NW; i++) if (q.capped[i] && q.over[i] > 0) n++; }); return n; }
+  ${accuracy()}`;
 }
 
 // ---------- Shared helpers: cap method today, clinics ----------
@@ -348,6 +409,7 @@ function provider(id) {
    <div class="card"><h3>Week by week since the panel started</h3>
    ${weeklyChart(rows, { keys: ["openFree", "blocked"], colors: ["#B3D4FF", "#FFBDAD"], labels: ["Free hours, calendar open today", "Free hours blocked by head count"], line: "fc", h: 200 })}
    <p class="small sub">Dark line: bookings the forecast offers each week.</p></div></div>
+  ${providerCharts(p, q, from)}
   ${clinicTable}
   <h2>Out-of-schedule visits</h2>
   <p class="sub small">Out of schedule = a visit on a day when the provider had no template hours. Booked = visits that held the time: kept, no-show, or changed within 24 h (cancelled early or by staff are not counted); completed = checked out. Weeks run Monday to Sunday.</p>
@@ -402,6 +464,7 @@ function config() {
   const oa = ENGINE.org(R), ob = ENGINE.org(RD), W = D.meta.weeks;
   const eligList = D.providers.map((p, pi) => ({ p, e: ENGINE.eligible(RD, pi), s: ENGINE.summ(RD, pi, RD.start, RD.NW) })).filter(x => x.e.ok).sort((a, b) => b.s.blocked - a.s.blocked);
   return `<h1>Config: tune the forecast and agree the parameters</h1>
+  ${cfgLine()}
   <p class="sub">Move a setting and the whole replay re-runs. Compare the draft with the agreed config, then <b>Save as agreed</b>: every other page uses the agreed config (stored in this browser).</p>
   <div style="display:flex;gap:8px;margin:8px 0"><button class="primary" id="save">Save as agreed</button><button class="sec" id="revert">Back to agreed</button><button class="sec" id="defaults">Defaults</button>
    <button class="sec" id="dial">Compute safety dial</button><button class="sec" id="export">Copy config JSON</button></div>
@@ -433,7 +496,7 @@ function wireConfig() {
     };
   });
   document.querySelectorAll("tr[data-id]").forEach(tr => tr.onclick = () => location.hash = `#/provider/${tr.dataset.id}`);
-  $("#save").onclick = () => { AGREED = { ...DRAFT }; localStorage.setItem("ffhcfg", JSON.stringify(AGREED)); R = RD; ROWS = null; badge(); render(); };
+  $("#save").onclick = () => { AGREED = { ...DRAFT }; localStorage.setItem("ffhcfg", JSON.stringify(AGREED)); R = RD; ROWS = null; render(); };
   $("#revert").onclick = () => { DRAFT = { ...AGREED }; RD = R; dialHtml = ""; render(); };
   $("#defaults").onclick = () => { DRAFT = { ...ENGINE.DEFAULTS, kept: D.meta.newKept }; RD = ENGINE.run(D, DRAFT); dialHtml = ""; render(); };
   $("#export").onclick = () => navigator.clipboard.writeText(JSON.stringify(DRAFT, null, 1));
@@ -640,4 +703,4 @@ function render() {
   else el.innerHTML = overview();
 }
 window.addEventListener("hashchange", () => { render(); if (!location.hash.startsWith("#/config")) scrollTo(0, 0); });
-fetch("data.json").then(r => r.json()).then(d => { D = d; AGREED = loadAgreed(); R = ENGINE.run(D, AGREED); badge(); render(); });
+fetch("data.json").then(r => r.json()).then(d => { D = d; AGREED = loadAgreed(); R = ENGINE.run(D, AGREED); render(); });
