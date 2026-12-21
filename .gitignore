@@ -1,0 +1,4 @@
+__pycache__/
+*.xlsx
+*.parquet
+build_data.py
