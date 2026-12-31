@@ -73,13 +73,27 @@ function niceStep(range, n) {
   const raw = range / n, mag = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / mag;
   return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * mag;
 }
+function chartLinePaths(values, sx, sy) {
+  let d = "", previous = -1;
+  const gaps = [];
+  values.forEach((v, i) => {
+    if (!Number.isFinite(v)) return;
+    const point = `${sx(i).toFixed(1)} ${sy(v).toFixed(1)}`;
+    if (previous >= 0 && i > previous + 1) {
+      gaps.push(`M${sx(previous).toFixed(1)} ${sy(values[previous]).toFixed(1)} L${point}`);
+    }
+    d += `${previous >= 0 && previous === i - 1 ? "L" : "M"}${point} `;
+    previous = i;
+  });
+  return { d, gaps };
+}
 function drawChart(el) {
   const sp = CHARTS[+el.dataset.i]; if (!sp) return;
-  const fmt = (s, v) => v == null || !isFinite(v) ? "–" : (s.fmt || sp.yFmt)(v);
+  const fmt = (s, v, i) => !Number.isFinite(v) ? (sp.missingLabels?.[i] || "No value") : (s.fmt || sp.yFmt)(v);
   const sw = s => s.kind === "bar" ? `background:${s.color}` : s.dash ? `background:repeating-linear-gradient(90deg,${s.color} 0 5px,transparent 5px 8px)` : `background:${s.color}`;
   const pills = sp.series.map((s, j) => `<button type="button" data-j="${j}" class="${sp.hidden.has(s.name) ? "off" : ""}"><i class="${s.kind === "bar" ? "bar" : ""}" style="${sw(s)}"></i>${s.name}</button>`).join("");
-  const tbl = `<table><tr><th class="l">${sp.xPrefix ? "Week" : "Month"}</th>${sp.series.map(s => `<th>${s.name}</th>`).join("")}</tr>${sp.x.map((l, i) => `<tr><td class="l">${l}</td>${sp.series.map(s => `<td>${fmt(s, s.values[i])}</td>`).join("")}</tr>`).join("")}</table>`;
-  el.innerHTML = `<div class="lc2-top"><div class="lc2-leg">${pills}</div><button type="button" class="tbtn">${sp.table ? "Hide table" : "Show table"}</button></div><div class="lc2-plot"></div><div class="lc2-tbl" ${sp.table ? "" : "hidden"}>${tbl}</div>`;
+  const tbl = `<table><tr><th class="l">${sp.xPrefix ? "Week" : "Month"}</th>${sp.series.map(s => `<th>${s.name}</th>`).join("")}</tr>${sp.x.map((l, i) => `<tr><td class="l">${l}</td>${sp.series.map(s => `<td>${fmt(s, s.values[i], i)}</td>`).join("")}</tr>`).join("")}</table>`;
+  el.innerHTML = `<div class="lc2-top"><div class="lc2-leg">${pills}</div><button type="button" class="tbtn">${sp.table ? "Hide table" : "Show table"}</button></div><div class="lc2-plot"></div><p class="lc2-note small sub" hidden></p><div class="lc2-tbl" ${sp.table ? "" : "hidden"}>${tbl}</div>`;
   el.querySelectorAll(".lc2-leg button").forEach(b => b.onclick = () => { const nm = sp.series[+b.dataset.j].name; if (sp.hidden.has(nm)) sp.hidden.delete(nm); else sp.hidden.add(nm); drawChart(el); });
   el.querySelector(".tbtn").onclick = () => { sp.table = !sp.table; drawChart(el); };
 
@@ -106,29 +120,38 @@ function drawChart(el) {
     const bw = Math.max(2, Math.min(34, w / n * 0.72));
     for (let i = 0; i < n; i++) { let base = 0; bars.forEach(b => { const v = b.values[i] || 0; if (v > 0) { s += `<rect x="${(sx(i) - bw / 2).toFixed(1)}" y="${sy(base + v).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(0.5, sy(base) - sy(base + v)).toFixed(1)}" fill="${b.color}" rx="1.5"/>`; } base += v; }); }
   }
+  let hasGaps = false;
   lines.forEach(se => {
-    let d = "", pen = false;
-    se.values.forEach((v, i) => { if (v == null || !isFinite(v)) { pen = false; return; } d += `${pen ? "L" : "M"}${sx(i).toFixed(1)} ${sy(v).toFixed(1)} `; pen = true; });
-    s += `<path d="${d}" fill="none" stroke="${se.color}" stroke-width="2.25" ${se.dash ? 'stroke-dasharray="6 4"' : ""} stroke-linejoin="round" stroke-linecap="round"/>`;
+    const { d, gaps } = chartLinePaths(se.values, sx, sy);
+    if (gaps.length) hasGaps = true;
+    gaps.forEach(gap => {
+      s += `<path class="lc2-gap" d="${gap}" fill="none" stroke="${se.color}" stroke-width="1.5" stroke-dasharray="2 6" opacity="0.5"><title>Visual connector only: no values are estimated between these observations.</title></path>`;
+    });
+    s += `<path class="lc2-line" d="${d}" fill="none" stroke="${se.color}" stroke-width="2.25" ${se.dash ? 'stroke-dasharray="6 4"' : ""} stroke-linejoin="round" stroke-linecap="round"/>`;
     se.values.forEach((v, i) => { if (v == null || !isFinite(v)) return; const lone = (i === 0 || se.values[i - 1] == null) && (i === n - 1 || se.values[i + 1] == null); if (n <= 14 || lone) s += `<circle cx="${sx(i).toFixed(1)}" cy="${sy(v).toFixed(1)}" r="3.5" fill="${se.color}" stroke="#fff" stroke-width="1.5"/>`; });
   });
+  const note = el.querySelector(".lc2-note");
+  if (hasGaps) {
+    note.hidden = false;
+    note.textContent = "Faint dotted connectors span missing observations for visual continuity only, not predictions. Hover or show the table for excluded-week reasons.";
+  }
   s += `<line class="hline" y1="${pt}" y2="${pt + ht}" stroke="#97A0AF" stroke-dasharray="3 3" style="display:none"/>` + lines.map((se, k) => `<circle class="hdot" data-k="${k}" r="5" fill="${se.color}" stroke="#fff" stroke-width="2" style="display:none"/>`).join("") + "</svg>";
   plot.innerHTML = s + `<div class="lc2-tip"></div>`;
   const svg = plot.querySelector("svg"), tip = plot.querySelector(".lc2-tip"), hb = svg.querySelector(".hband"), hl = svg.querySelector(".hline"), dots = svg.querySelectorAll(".hdot");
   const hide = () => { tip.style.display = "none"; hb.style.display = "none"; hl.style.display = "none"; dots.forEach(d => d.style.display = "none"); };
   plot.onmouseleave = hide;
   plot.onmousemove = e => {
-    const r = svg.getBoundingClientRect(), mx = e.clientX - r.left;
+    const r = svg.getBoundingClientRect(), mx = (e.clientX - r.left) * W / r.width;
     if (mx < pl - 4 || mx > W - pr + 4) { hide(); return; }
     const i = Math.max(0, Math.min(n - 1, Math.floor((mx - pl) / w * n)));
     const x = sx(i);
     if (bars.length) { const cw = w / n; hb.setAttribute("x", (x - cw / 2).toFixed(1)); hb.setAttribute("width", cw.toFixed(1)); hb.style.display = ""; }
     hl.setAttribute("x1", x.toFixed(1)); hl.setAttribute("x2", x.toFixed(1)); hl.style.display = "";
     lines.forEach((se, k) => { const v = se.values[i], d = dots[k]; if (v == null || !isFinite(v)) d.style.display = "none"; else { d.setAttribute("cx", x.toFixed(1)); d.setAttribute("cy", sy(v).toFixed(1)); d.style.display = ""; } });
-    const rows = vis.map(se => `<div class="r"><span><i style="background:${se.color}"></i>${se.name}</span><b>${fmt(se, se.values[i])}</b></div>`).join("");
+    const rows = vis.map(se => `<div class="r"><span><i style="background:${se.color}"></i>${se.name}</span><b>${fmt(se, se.values[i], i)}</b></div>`).join("");
     tip.innerHTML = `<div class="th">${(sp.xPrefix || "") + sp.x[i]}</div>${rows}${bars.length > 1 ? `<div class="r tot"><span>Total</span><b>${(sp.yFmt)(stack(i))}</b></div>` : ""}`;
     tip.style.display = "block";
-    const tw = tip.offsetWidth; let tx = x + 14; if (tx + tw > W) tx = x - tw - 14; tip.style.left = Math.max(0, tx) + "px"; tip.style.top = pt + 6 + "px";
+    const tw = tip.offsetWidth, px = x * r.width / W; let tx = px + 14; if (tx + tw > r.width) tx = px - tw - 14; tip.style.left = Math.max(0, tx) + "px"; tip.style.top = pt + 6 + "px";
   };
 }
 function drawCharts() { document.querySelectorAll(".lc2").forEach(drawChart); }
@@ -153,7 +176,8 @@ function accuracy() {
    Over the replay window the forecast ran <b>${Math.abs(drift).toFixed(1)}%</b> of template hours ${drift >= 0 ? "above" : "below"} the real free hours, and missed by <b>${(T.ae / Math.max(1, T.n)).toFixed(2)} h</b> per provider-week on average.</p>
   <div class="card"><h3>Free hours each week, all providers: real vs predicted</h3>
    <p class="small sub">Real free hours are the hours left unbooked at week end. The forecast is made on Monday from the previous ${R.cfg.hist} weeks. The lower lines show what the rule then offers: bookings after the safety margin, against the whole hours that really stayed free.</p>
-   ${lineChart({ x: lab, xPrefix: "Week of ", min0: true, h: 300, series: [
+   ${lineChart({ x: lab, xPrefix: "Week of ", min0: true, h: 300,
+     missingLabels: wk.map(r => `Not evaluated: ${D.meta.holidays[r.w] ? "holiday week (" + D.meta.holidays[r.w] + ")" : "no eligible provider-weeks"}`), series: [
      { name: "Real free hours", color: "#172B4D", values: nz(r => r.act) },
      { name: "Predicted free hours", color: "#00A3BF", values: nz(r => r.fc), dash: true },
      { name: "Whole hours that really stayed free", color: "#36B37E", values: nz(r => r.whole) },
@@ -176,6 +200,7 @@ function accuracy() {
 function providerCharts(p, q, from) {
   const W = D.meta.weeks, ix = []; for (let i = from; i < R.NW; i++) ix.push(i);
   const lab = ix.map(i => fd(W[i])), g = (f) => ix.map(i => q.fc[i] == null ? null : f(i));
+  const missingLabels = ix.map(i => `Not evaluated: ${q.guard[i] || "no prediction"}`);
   const err = g(i => q.fc[i] - p.free[i]), valid = err.filter(v => v != null);
   const mean = valid.length ? valid.reduce((a, b) => a + b, 0) / valid.length : 0, mae = valid.length ? valid.reduce((a, b) => a + Math.abs(b), 0) / valid.length : 0;
   return `<h2>Real vs predicted free hours</h2>
@@ -183,13 +208,13 @@ function providerCharts(p, q, from) {
    ${valid.length ? `On average the forecast was ${mean >= 0 ? "+" : ""}${mean.toFixed(1)} h from the real free hours and missed by ${mae.toFixed(1)} h a week.` : ""}</p>
   <div class="cols">
    <div class="card"><h3>Free hours each week: real vs predicted</h3>
-    ${lineChart({ x: lab, xPrefix: "Week of ", min0: true, series: [
+    ${lineChart({ x: lab, xPrefix: "Week of ", min0: true, missingLabels, series: [
       { name: "Real free hours", color: "#172B4D", values: ix.map(i => p.free[i]) },
       { name: "Predicted free hours", color: "#00A3BF", values: g(i => q.fc[i]), dash: true },
       { name: "Whole hours that really stayed free", color: "#36B37E", values: ix.map(i => p.fw[i]) },
       { name: "Bookings offered (after margin)", color: "#FF991F", values: g(i => q.open[i]) }] })}</div>
    <div class="card"><h3>Error each week</h3><p class="small sub">Predicted minus real free hours (above zero = predicted more than stayed free), and offered bookings that were not really free.</p>
-    ${lineChart({ x: lab, xPrefix: "Week of ", zero: true, yFmt: v => v.toFixed(0) + " h", series: [
+    ${lineChart({ x: lab, xPrefix: "Week of ", zero: true, missingLabels, yFmt: v => v.toFixed(0) + " h", series: [
       { name: "Predicted − real free hours", color: "#6554C0", values: err },
       { name: "Over-opened bookings", color: "#DE350B", values: g(i => q.over[i]) }] })}</div>
   </div>`;
@@ -256,7 +281,8 @@ function methods() {
    </tbody></table></div></div>`;
   return `<h1>Which providers each cap method opens</h1>
   <p class="sub">Today's state from the nightly table of ${fd(D.meta.goldNight)}, ${capped} providers with the panel on and a threshold above 0 (${off} more have the panel off).
-  Next-week hours are the whole free hours on the live calendar for the week of ${fd(D.meta.nextWeek)}.</p>
+  Next-week hours are the whole free hours on the live calendar for the week of ${fd(D.meta.nextWeek)}.
+  <a href="#/compare">Compare the three rules: KPIs, pros and cons →</a></p>
   <div class="kpis">
    <div class="kpi"><div class="v">${capped}</div><div class="l">Providers with the cap on</div></div>
    <div class="kpi green"><div class="v">${g.open.length}</div><div class="l">Open today under the head count of Active rows</div></div>
@@ -272,6 +298,97 @@ function methods() {
    ${weeklyChart(rows, { keys: ["co", "nr"], colors: ["#0747A6", "#C25100"], labels: ["Unblocked by the checked-out cap", "Still closed: need the new rule"], line: null, h: 200 })}
    <p class="small sub">Providers per replay week. Weeks before the nightly table use head counts rebuilt from Galaxy's panel history (marked "estimated" on the provider page).</p></div>
   <div class="cols">${list(g.checkedout, "Unblocked by the checked-out cap")}${list(g.newrule, "Need the new rule")}</div>`;
+}
+
+// ---------- Compare caps ----------
+// All three rules over the same provider-weeks: cap on and head counts known.
+function compareStats(D, R) {
+  const z = () => ({ openW: 0, hours: 0, noSpare: 0, recovered: 0, provs: 0, lastOpen: 0, lastHours: 0, usdLo: 0, usdHi: 0 });
+  let last = R.NW - 1;
+  while (last > R.start && D.meta.holidays[D.meta.weeks[last]]) last--;
+  const t = { last, weeks: 0, closedWeeks: 0, blocked: 0, head: z(), seen: z(), fc: z(), fcOver: 0, fcOfferedClosed: 0, unseen: 0, reopenedW: 0, weekly: [] };
+  for (let i = R.start; i < R.NW; i++) t.weekly.push({ w: D.meta.weeks[i], blocked: 0, seen: 0, fc: 0 });
+  D.providers.forEach((p, pi) => {
+    const q = R.P[pi], [lo, hi] = R.rates[pi], rec = { seen: 0, fc: 0 };
+    for (let i = R.start; i < R.NW; i++) {
+      if (!q.capped[i] || q.closed[i] == null) continue;
+      const fw = p.fw[i], wk = t.weekly[i - R.start];
+      t.weeks++; t.fcOver += q.over[i];
+      [["head", !q.closed[i], fw], ["seen", !q.seenClosed[i], fw], ["fc", q.open[i] > 0, q.open[i]]].forEach(([k, open, h]) => {
+        if (!open) return;
+        t[k].openW++; t[k].hours += h; if (fw === 0) t[k].noSpare++;
+        if (i === last) { t[k].lastOpen++; t[k].lastHours += h; }
+      });
+      if (!q.closed[i]) continue;
+      const got = Math.min(q.open[i], fw);
+      t.closedWeeks++; t.blocked += fw; wk.blocked += fw;
+      t.fcOfferedClosed += q.open[i]; rec.fc += got; wk.fc += got;
+      if (!q.seenClosed[i]) { rec.seen += fw; wk.seen += fw; t.reopenedW++; t.unseen += Math.max(0, p.hc[i] - p.seen[i]); }
+    }
+    ["seen", "fc"].forEach(k => {
+      t[k].recovered += rec[k]; if (rec[k] > 0) t[k].provs++;
+      t[k].usdLo += rec[k] * lo * R.cfg.kept * R.cfg.dollars; t[k].usdHi += rec[k] * hi * R.cfg.kept * R.cfg.dollars;
+    });
+  });
+  return t;
+}
+function compare() {
+  const t = compareStats(D, R), { head, seen, fc } = t;
+  const now = { head: 0, seen: 0, fc: 0 };
+  D.providers.forEach((p, pi) => { const m = methodOf(p); if (m === "off") return; if (m === "open") now.head++; if (m !== "newrule") now.seen++; if (R.P[pi].next.open > 0) now.fc++; });
+  const holNext = D.meta.holidays[D.meta.nextWeek], lw = fd(D.meta.weeks[t.last]);
+  const unseen = t.reopenedW ? t.unseen / t.reopenedW : 0;
+  const card = (cls, name, how, x) => `<div class="kpi ${cls}"><div class="l"><b>${name}</b><br>${how}</div>
+    <div class="v">${n0(x.recovered)} h</div><div class="pct">recovered at closed calendars (${pc(x.recovered, t.blocked)} of ${n0(t.blocked)} blocked h)</div></div>`;
+  const row = (label, a, b, c, note) => `<tr><td class="l">${label}${note ? `<div class="small sub">${note}</div>` : ""}</td><td>${a}</td><td>${b}</td><td>${c}</td></tr>`;
+  const sec = label => `<tr><th class="l" colspan="4">${label}</th></tr>`;
+  const money = x => `${usd(x.usdLo)}–${usd(x.usdHi)}`;
+  const pc1 = [
+    ["How it decides", "Active panel rows (booked or seen) ≥ threshold → closed to new patients.", "Only Active rows already seen (a checked-out visit) count toward the same threshold.", "Predicts next week's free hours from the calendar's history, keeps a safety margin and offers the rest."],
+    ["Pros", ["Already live; easy to explain", "Counts booked patients the provider has not seen yet", "Nothing to build"],
+      ["Same threshold and settings; only the count changes", "Patients who never came stop blocking", "Recovers the most hours in the replay"],
+      ["Works on hours, the thing that actually runs out", "Limits intake: a number of new bookings per week", "Tunable safety target, with holiday, short-week and new-calendar guardrails", "Accuracy can be measured every week"]],
+    ["Cons", ["Counts heads, not hours: blocks free time", "No-shows and never-seen rows keep a calendar closed", "No limit on intake while open"],
+      ["Booked but not yet seen patients do not count, so a burst of bookings is invisible to it", "No limit on intake once open", "Still counts heads; calendars where seen patients reach the threshold stay closed"],
+      ["Harder to explain (a forecast and a margin)", "Needs a scheduled job and a Galaxy change to use its number", "Recovers fewer hours: the margin holds some back", "Can be wrong: some offered hours do not stay free", "Offers nothing to very new calendars"]],
+  ];
+  const cell = v => Array.isArray(v) ? `<ul>${v.map(x => `<li>${x}</li>`).join("")}</ul>` : v;
+  return `<h1>Compare the three cap rules</h1>
+  <p class="sub">The same ${n0(t.weeks)} provider-weeks (cap on, ${fd(D.meta.weeks[R.start])} to ${fd(addDays(D.meta.lastWeek, 6))}). ${n0(t.closedWeeks)} of them were closed by today's head count with ${n0(t.blocked)} whole free hours.
+   <a href="#/methods">Which providers each rule opens today →</a></p>
+  <div class="kpis cmp">
+   ${card("red", "Booking based (today)", "Head count of Active rows", head)}
+   ${card("hl", "Checked-out based", "Head count of seen patients", seen)}
+   ${card("green", "Forecast based", "Free therapy hours forecast", fc)}
+  </div>
+  <div class="card"><h3>KPIs side by side</h3><table class="cmpt">
+   <tr><th class="l">Measure</th><th>Booking based</th><th>Checked-out based</th><th>Forecast based</th></tr>
+   ${sec("Access: what new patients get")}
+   ${row("Provider-weeks open to new patients", `${n0(head.openW)} (${pc(head.openW, t.weeks)})`, `${n0(seen.openW)} (${pc(seen.openW, t.weeks)})`, `${n0(fc.openW)} (${pc(fc.openW, t.weeks)})`)}
+   ${row("Hours open to new patients, all calendars", n0(head.hours), n0(seen.hours), n0(fc.hours), "Head counts open every free hour; the forecast offers a number of bookings")}
+   ${row("Blocked hours recovered", "0", n0(seen.recovered), n0(fc.recovered), "Hours that really stayed free at calendars closed today")}
+   ${row("Providers who get blocked hours back", "0", n0(seen.provs), n0(fc.provs))}
+   ${row(`Providers open, week of ${lw}`, n0(head.lastOpen), n0(seen.lastOpen), n0(fc.lastOpen), "Latest non-holiday week")}
+   ${row(`Hours open, week of ${lw}`, n0(head.lastHours), n0(seen.lastHours), n0(fc.lastHours))}
+   ${row("Providers open next week", n0(now.head), n0(now.seen), n0(now.fc), holNext ? `Week of ${fd(D.meta.nextWeek)} is a ${holNext} week: the forecast's holiday guardrail offers nothing` : `Week of ${fd(D.meta.nextWeek)}`)}
+   ${sec("Safety for panel patients")}
+   ${row("Limit on how many new patients can book", "None while open, zero while closed", "None while open", "A set number of hours a week")}
+   ${row("Open weeks where the calendar ended with no free hour", `${n0(head.noSpare)} (${pc(head.noSpare, head.openW)})`, `${n0(seen.noSpare)} (${pc(seen.noSpare, seen.openW)})`, `${n0(fc.noSpare)} (${pc(fc.noSpare, fc.openW)})`, "New patients could be booking into a calendar the panel filled")}
+   ${row("Offered hours that did not stay free, all calendars", "no limit set", "no limit set", `${n0(t.fcOver)} (${pc(t.fcOver, fc.hours)})`)}
+   ${row("Active rows never seen, left out of the count", "0", `${unseen.toFixed(0)} a reopened week`, "not used: it looks at booked hours", "Patients booked ahead or who never came. Average over the weeks the checked-out count reopens; older weeks are estimated")}
+   ${sec("Estimated value of the recovered hours (window total)")}
+   ${row(`Revenue at $${R.cfg.dollars} per completed visit`, "$0", money(seen), money(fc), `Same refill range and ${(100 * R.cfg.kept).toFixed(0)}% kept for both`)}
+  </table></div>
+  <div class="card"><h3>Blocked hours recovered, week by week</h3>
+   ${lineChart({ x: t.weekly.map(r => fd(r.w)), xPrefix: "Week of ", min0: true, h: 280, series: [
+     { name: "Blocked by the head count", color: "#DE350B", values: t.weekly.map(r => r.blocked), dash: true },
+     { name: "Checked-out based", color: "#0747A6", values: t.weekly.map(r => r.seen) },
+     { name: "Forecast based", color: "#36B37E", values: t.weekly.map(r => r.fc) }] })}</div>
+  <div class="card"><h3>Pros and cons</h3><table class="cmpt procon">
+   <tr><th class="l"></th><th class="l">Booking based</th><th class="l">Checked-out based</th><th class="l">Forecast based</th></tr>
+   ${pc1.map(([l, ...v]) => `<tr><td class="l"><b>${l}</b></td>${v.map(x => `<td class="l">${cell(x)}</td>`).join("")}</tr>`).join("")}</table></div>
+  <div class="box warn"><b>Read with care.</b> "Recovered" means hours that were still free in the final calendar, not bookings that would certainly have happened. The checked-out figure assumes every such hour is offered with no intake limit, so it is an upper bound and not like for like with the forecast.
+   Older head counts are rebuilt from Galaxy's panel history; "allow at threshold" settings and admin overrides are not simulated.</div>`;
 }
 
 // ---------- Providers ----------
@@ -535,7 +652,13 @@ function wireConfig() {
     };
   });
   document.querySelectorAll("tr[data-id]").forEach(tr => tr.onclick = () => location.hash = `#/provider/${tr.dataset.id}`);
-  $("#save").onclick = () => { AGREED = { ...DRAFT }; localStorage.setItem("ffhcfg", JSON.stringify(AGREED)); R = RD; ROWS = null; render(); };
+  $("#save").onclick = () => {
+    clearTimeout(rerunT);
+    RD = ENGINE.run(D, DRAFT);
+    localStorage.setItem("ffhcfg", JSON.stringify(DRAFT));
+    AGREED = { ...DRAFT }; R = RD; ROWS = null;
+    render();
+  };
   $("#revert").onclick = () => { DRAFT = { ...AGREED }; RD = R; dialHtml = ""; render(); };
   $("#defaults").onclick = () => { DRAFT = { ...ENGINE.DEFAULTS, kept: D.meta.newKept }; RD = ENGINE.run(D, DRAFT); dialHtml = ""; render(); };
   $("#export").onclick = () => navigator.clipboard.writeText(JSON.stringify(DRAFT, null, 1));
@@ -710,6 +833,7 @@ function render() {
   if (page === "providers") { el.innerHTML = providers(); wireProviders(); }
   else if (page === "method") el.innerHTML = method();
   else if (page === "methods") { el.innerHTML = methods(); wireMethods(); }
+  else if (page === "compare") el.innerHTML = compare();
   else if (page === "provider") { el.innerHTML = provider(arg); document.querySelectorAll(".steps button").forEach(b => b.onclick = () => { step = +b.dataset.s; const y = scrollY; render(); scrollTo(0, y); }); }
   else if (page === "config") { el.innerHTML = config(); wireConfig(); }
   else if (page === "sessions") el.innerHTML = sessions();

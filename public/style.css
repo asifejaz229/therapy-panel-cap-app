@@ -50,6 +50,9 @@ button.sec{background:#fff;color:var(--ink);border:1px solid var(--line);border-
 .tablewrap{overflow:auto;max-height:calc(100vh - 240px);min-height:260px}.tablewrap.short{max-height:340px;min-height:0}
 .tablewrap th{position:sticky;top:0;z-index:2;box-shadow:0 1px 0 var(--line)}.tablewrap th[data-k]{cursor:pointer}
 .clname{font-size:12px;font-weight:600;margin:8px 0 3px}
+.cmp{grid-template-columns:repeat(3,minmax(0,1fr))}
+.cmpt td{white-space:normal;vertical-align:top}.cmpt th:not(:first-child),.cmpt td:not(:first-child){width:24%}
+.procon ul{margin:0;padding-left:18px}
 svg text{font-family:"Segoe UI",system-ui,sans-serif}
 .kpis9{grid-template-columns:repeat(auto-fit,minmax(215px,1fr))}
 
